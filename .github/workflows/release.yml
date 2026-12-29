@@ -44,12 +44,27 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          merge-multiple: true
-      - name: List release files
-        run: find dist -maxdepth 2 -type f -printf '%p %s bytes\n' | sort
+          pattern: audiosync-*
+      - name: Normalize per-RID asset names
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          for d in dist/audiosync-*; do
+            rid="${d##*/audiosync-}"
+            for f in "$d"/*; do
+              [ -f "$f" ] || continue
+              base="$(basename "$f")"
+              case "$base" in
+                *.pdb) continue ;;
+                *.exe) cp "$f" "release/audiosync-$rid.exe" ;;
+                *) cp "$f" "release/audiosync-$rid" ;;
+              esac
+            done
+          done
+          ls -l release
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: release/*
           generate_release_notes: true
           draft: false
           prerelease: true

@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - name: Restore
+        run: dotnet restore AudioSync.sln
+      - name: Build
+        run: dotnet build AudioSync.sln -c Release --no-restore
+      - name: Test
+        run: dotnet test tests/AudioSync.Core.Tests -c Release --no-build --logger "console;verbosity=normal"
+      - name: CLI loopback self-test
+        run: dotnet run --project src/AudioSync.Cli -c Release --no-build -- demo --frames 120 --loss 0.03

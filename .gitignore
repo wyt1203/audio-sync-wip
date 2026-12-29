@@ -1,0 +1,15 @@
+bin/
+obj/
+TestResults/
+artifacts/
+publish/
+dist/
+.local-runner/
+.vs/
+.idea/
+*.user
+*.suo
+*.log
+*.nupkg
+.DS_Store
+Thumbs.db

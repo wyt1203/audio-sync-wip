@@ -29,6 +29,13 @@ jobs:
       - name: Build
         run: dotnet build AudioSync.sln -c Release --no-restore
       - name: Test
-        run: dotnet test tests/AudioSync.Core.Tests -c Release --no-build --logger "console;verbosity=normal"
+        run: dotnet test AudioSync.sln -c Release --no-build --logger "console;verbosity=normal"
+      - name: Control TLS integration tests (force-run sandbox-skipped tests)
+        if: runner.os != 'macOS'
+        env:
+          AUDIOSYNC_RUN_SKIPPED_TESTS: "1"
+        run: dotnet run --project tests/AudioSync.Control.Tests/runner/AudioSync.Control.SelfTest.csproj -c Release
+      - name: Host audio self-test
+        run: dotnet run --project src/AudioSync.Host -c Release --no-build -- selftest
       - name: CLI loopback self-test
         run: dotnet run --project src/AudioSync.Cli -c Release --no-build -- demo --frames 120 --loss 0.03

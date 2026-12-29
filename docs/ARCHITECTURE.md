@@ -18,8 +18,8 @@
 | `JitterBuffer` | ordered playout, adaptive target, PLC markers, NACK hints | **implemented + tested** | manual pinning, NACK scheduler, stats snapshot |
 | `MediaTransport` | UDP loopback today; WebRTC later; abstraction used by fan-out | UDP used in CLI demo | interface + implementation split (M1) |
 | `FanOut` | encode once, seal/send per receiver with independent sequence/session state | planned | M1 — core of free multi-device support |
-| `ControlServer/Client` | TLS 1.3 + protobuf RPC: pairing, approval, capabilities, session setup, stats, revoke | models (`HostApprovalGate`, `PairingSession`) implemented | M1 gRPC/protobuf server & client |
-| `DeviceIdentityStore` | ECDSA P-256 cert/key generation, `deviceId = SHA-256(SPKI)`, approved-device storage | DeviceIdentity hash helper implemented | M1 cert generation (System.Security.Cryptography ECDsa) + storage |
+| `ControlServer/Client` | TLS 1.3 control channel: pairing, approval, capabilities, session setup, stats, revoke | **implemented foundation**: `TlsControl` (mTLS + SPKI pin), `PairingQr`/`PairingOffer`, `ControlServer`/`ControlClient` with 4-byte length-prefixed JSON frames (RequestConnection, WatchApproval server-stream, CreateSession, local Approve/Deny); 6 unit tests pass locally, 7 TLS integration tests run in CI | finish mDNS discovery, revoke/persistence, rate limits; upgrade to gRPC/protobuf when tooling is available |
+| `DeviceIdentityStore` | ECDSA P-256 cert/key generation, `deviceId = SHA-256(SPKI)`, approved-device storage | **implemented** `DeviceCredentials` (self-signed 365-day P-256, PEM export/load, SPKI deviceId) + `DevicePin`/`TlsPeerValidator`; approved-device persistence/revoke pending | persistence + rotation/revocation M1 |
 | `Discovery` | mDNS/DNS-SD `_audiosync._tcp`, optional UDP broadcast, QR, manual address | — | M1 |
 | `CLI` | `audiosync demo`/`selftest`, later `serve`/`listen`/`devices`/`pair` | **demo works** | M1 serve/listen with real audio |
 | Desktop UI | tray, pending approval, devices, source/output selection, stats | — | M1 |

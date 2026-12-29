@@ -7,16 +7,19 @@ Status legend: [x] done, [ ] planned. Dates are targets for a small team, not pr
 - [x] Adaptive jitter buffer + PLC markers + NACK hints (0.1.0-wip)
 - [x] Approval gate (5 min, feature bits), pairing session (TTL, lockout), deviceId helper (0.1.0-wip)
 - [x] CLI deterministic UDP self-test + xUnit tests + CI on 3 OSes (0.1.0-wip)
-- [ ] Real Opus encode/decode (Concentus first; libopus P/Invoke optional) with PLC on receive path
-- [ ] Windows: WASAPI loopback capture (system audio) + selectable mic capture
-- [ ] Windows: WASAPI playback
-- [ ] Two-process PC→PC demo over UDP: `audiosync serve` / `audiosync listen` with real audio and printed stats
+- [x] Host audio selftest + 8 host tests (Opus, WAV, UDP loopback) in CI
+- [x] Real Opus encode/decode (Concentus 2.2.3) with PLC on receive path — 0.1.0-wip
+- [x] Windows: WASAPI loopback capture implemented (+ WAV source for deterministic tests; microphone path next) — hardware not yet verified in headless CI
+- [x] Windows: NAudio playback implemented (`--device`; WAV output for CI) — hardware not yet verified
+- [x] Two-process PC→PC demo over UDP: `audiosync-host host --wav ... --to ...` / `listener --out-wav ...` — tested locally (100/100 authenticated, Opus PLC tail bounded to 10 frames)
+- [ ] Verify real loopback/mic/device playback on hardware with speakers/microphone
 - [ ] Acceptance: 30 min continuous listening, no audible glitches; measured wired LAN p50 ≤ 50 ms (software path, excluding Bluetooth)
 
 ## M1 — Usable MVP (target: 2–3 weeks after M0)
-- [ ] TLS 1.3 control plane with protobuf/gRPC: pairing, approval, capabilities, session create/start/stop, stats
-- [ ] ECDSA P-256 device cert generation/storage; schedule curl SPKI; QR pairing payload; 6-digit code flow
-- [ ] mDNS/DNS-SD `_audiosync._tcp`, optional UDP broadcast, manual address
+- [x] TLS 1.3 control-plane foundation: device certs (ECDSA P-256) + SPKI pin/allowlist + QR/6-digit pairing + framed JSON RPC (RequestConnection / WatchApproval / CreateSession) + HostApprovalGate integration — 0.1.0-wip; TLS integration tests run in CI
+- [ ] Upgrade control framing to gRPC/protobuf (or keep framed JSON with specs) and add capabilities/stats/revoke RPCs
+- [x] ECDSA P-256 device cert generation/storage + SPKI pin verification + QR pairing payload (`PairingQr`, `PairingOffer`) — 0.1.0-wip (see `AudioSync.Control`)
+- [ ] mDNS/DNS-SD `_audiosync._tcp`, optional UDP broadcast, manual address (QR + 6-digit code are implemented in `PairingQr`/`PairingOffer`; discovery pending)
 - [ ] **Unlimited receiver fan-out** (one host → N receivers, each with own session keys and sequence spaces)
 - [ ] Per-stream jitter buffer manual override + adaptive mode; stats UI/CLI (RTT, jitter, NACK recovery, PLC, under-run, bitrate)
 - [ ] NACK sender + retransmit cache + Opus FEC/DTX policies + keep-alive frames

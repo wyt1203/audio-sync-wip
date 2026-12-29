@@ -1,6 +1,6 @@
 # AudioSync wire protocol — v1 (WIP draft)
 
-> Status: draft implemented partially in `src/AudioSync.Core`. Version 1. Not wire-compatible with AudioRelay or any other product; independent clean-room design.
+> Status: draft; media core and an MVP control-plane slice are implemented (src/AudioSync.Core, src/AudioSync.Control). The control plane currently uses TLS + 4-byte length-prefixed JSON frames; gRPC/protobuf remains planned (see §4). Version 1. Not wire-compatible with AudioRelay or any other product; independent clean-room design.
 
 ## 1. Model
 
@@ -73,15 +73,28 @@ All multi-byte integers are **big-endian**. Fixed header = **20 bytes**.
 - Adaptation (when enabled): EWMA (α = 1/16) of `|arrivalDelta − seqDelta×frameMs|`; desired frames = `ceil((2×jitter + frameMs)/frameMs)` clamped to [min,max]; rises up to +2 frames per packet, falls by one frame when desired stays below target−1.
 - Manual override (premium parity) will pin the target or clamp the adaptive range per stream.
 
-## 4. Control plane (planned, M1)
+## 4. Control plane (MVP slice implemented in src/AudioSync.Control; gRPC planned)
 
-- Transport: TCP + **TLS 1.3**, protobuf messages via gRPC (`AudioSync.Control.v1`) — or a minimal length-prefixed protobuf channel if gRPC's runtime is undesirable on mobile. Media never traverses this channel.
-- Device identity: self-signed ECDSA P-256 certificate generated on first run; `deviceId = lowercase hex SHA-256(SPKI DER)` (32 bytes). Certificate validity is real (e.g., 1 year) and rotatable — we do not copy AudioRelay's zero-validity certificate.
-- `PairingService` (first connection): host shows QR + 6-digit code; QR = `audiosync://pair?host=<addr:port>&id=<deviceId>&t=<one-time token>&exp=<unix>`; token TTL 2–5 min; 5 wrong code attempts lock the session (`PairingSession` implemented).
-- `ApprovalService`: receiver sends `RequestConnection { deviceId, name, platform, requestedFeatures }`; host creates a pending request shown in UI/CLI; user picks `Approve(features)` / `Deny`; **5-minute timeout** (`HostApprovalGate` implemented). Approval decisions are `Pending → Approved | Denied | Expired`. Approved devices can be remembered per deviceId and revoked.
-- Media session setup: negotiated session secret (HKDF from TLS exporter or ephemeral X25519 exchanged under the TLS control channel), `sessionId`, selected codec/frame duration, list of pipelines/streams, jitter-buffer mode.
-- Authorization: only `init.getServerConfig`, `init.getRemoteCapabilities`, `isAuthorized`, and pairing/approval RPCs are callable before approval; every media/session RPC requires `Approved` and the right feature bit. (Borrowed principle: minimal pre-authorization surface.)
-- Discovery: mDNS/DNS-SD `_audiosync._tcp` with TXT `v=1`, `id=<deviceId>`, `name=<hostname>`, `caps=<bitmask>`; optional 5 s UDP broadcast on port 59210 when explicitly enabled; QR and manual `host:port` always work.
+### 4.1 Implemented now
+
+- **Transport:** TCP + SslStream mutual TLS; server requires a client certificate. TLS 1.3 is preferred and used on platforms that support it (non-Windows or Windows build >= 20348); on older Windows (dev host is Windows 10 19045) the default policy falls back to TLS 1.2. SslProtocols.Tls13 can be passed explicitly to force TLS 1.3 where supported. Control traffic only; media never traverses this channel.
+- **Certificate validation:** manual RemoteCertificateValidationCallback (TlsPeerValidator): self-signed only, validity window checked, ECDSA P-256 required, self-signed chain verified with the leaf as sole custom trust root, SPKI SHA-256 must match pin and/or allow-list; no system/PKIX trust. ForPairing() accepts any valid self-signed ECDSA P-256 at the TLS layer only for explicit pairing mode; application approval is still required.
+- **Known host caveat:** on this Windows 10 sandbox SslStream fails at AcquireCredentialsHandle (0x8009030D) for any private-key certificate tried (ECDSA and RSA, PEM/PFX persisted), so real TLS handshakes could not be validated here. SPKI/certificate/QR/framing unit tests pass. TLS handshake-success, wrong-pin-over-TLS, no-client-cert-rejection and TLS-based approval tests exist but are marked Skip on this host; they must be validated on a host with working Schannel credentials (Windows 11 / Server 2022+ or Linux/CI).
+- **Framing (gRPC NOT yet wired):** gRPC/Google.Protobuf/Grpc.Tools packages were unavailable in the offline cache and out of budget, so the implemented channel is a 4-byte big-endian length prefix + UTF-8 JSON body (max 1 MiB; camelCase; nulls omitted). Message type values: 1 RequestConnection, 2 RequestConnectionResult, 3 Approve, 4 Deny, 5 WatchApproval (server stream), 6 ApprovalEvent, 7 CreateSession, 8 CreateSessionResult, 9 Error. Fields: requestId, approvalId, deviceId, displayName, platform, requestedFeatures, features, status, expiresAtUnix, pairingToken, sessionId, sessionSecret, codec, frameMs, pipelines, error, message. Classes: AudioSync.Control.ControlMessage and ControlFraming. A gRPC service (AudioSync.Control.v1) and Protos/control.proto remain future work; this JSON frame schema is the source of truth for the MVP.
+- **Approval flow:** RequestConnection is bound to the TLS-authenticated peer deviceId (mismatching supplied deviceId rejected); host creates a Core HostApprovalGate request and returns pending approvalId; WatchApproval server-streams ApprovalEvent Pending -> Approved/Denied/Expired by polling the gate (5-minute default timeout); host UI calls ControlServer.Approve/Deny/PollApproval (gate access serialized internally). CreateSession requires Approved and CanReceiveAudio and returns a random non-zero sessionId, 32-byte secret, Opus, frameMs 5/10/20, pipeline list. Approve/Deny wire messages are accepted only when ControlServerOptions.AllowRemoteApproval=true (default is local host approval). Optional RequirePairingToken with PairingOffer.
+- **Pairing QR:** audiosync://pair?host=<addr:port>&id=<deviceId>&t=<one-time token>&exp=<unix> encode/parse (hostname/IPv4/IPv6). PairingOffer wraps Core PairingSession (TTL default 3 minutes; Core max 1 hour) and serializes token/6-digit-code redemption so either path is used exactly once; use PairingOffer rather than PairingSession.TryRedeem directly when both paths are exposed.
+- **Reused Core:** deviceId = lowercase hex SHA-256(SPKI DER) via DeviceIdentity.ComputeDeviceId; HostApprovalGate; PairingSession. Tests: tests/AudioSync.Control.Tests (xUnit) and tests/AudioSync.Control.Tests/runner reflection runner. Local result on this host: passed=6 failed=0 skipped=7; all skipped tests are TLS-dependent integration tests due to the AcquireCredentialsHandle limitation above; passing tests cover certificate generation/PEM, SPKI pin validation, QR, one-time token/code, and control framing round-trip.
+- **Solution note:** the new projects are not added to AudioSync.sln (out of this task's write scope); build/test them directly via their csproj paths.
+
+### 4.2 Planned / not yet implemented
+
+- gRPC/protobuf service (AudioSync.Control.v1): RequestConnection, Approve, Deny, WatchApproval (server streaming), CreateSession; Protos/control.proto and field mapping from the JSON frame schema.
+- Trusted-device persistence/rotation/revocation list and pairing/approval UI.
+- Media session secret negotiation beyond the MVP random 32-byte secret; complete codec/jitter-buffer negotiation.
+- Full protobuf authorization matrix; currently the control handshake/RequestConnection/WatchApproval are pre-approval and CreateSession checks Approved + CanReceiveAudio.
+- Discovery: mDNS/DNS-SD _audiosync._tcp (TXT v=1, id, name, caps), optional 5 s UDP broadcast on port 59210 when explicitly enabled, manual host:port; not yet implemented.
+- Per-IP connection/rate limits; Core PairingSession already limits 5 wrong code attempts (lockout); IP-level limits planned.
+- Device identity design implemented: self-signed ECDSA P-256, real validity (default 1 year, rotatable), SPKI-SHA256 deviceId, PEM export/load; no zero-validity certificate copied from AudioRelay.
 
 ## 5. State machines
 
@@ -108,9 +121,8 @@ Receiver connection: Idle -> Found -> ControlConnected -> AwaitingHostApproval -
 
 | AudioRelay 1.0.0 | AudioSync |
 |---|---|
-| Raw TLS on 29150 carrying RSocket with custom MIME/routing metadata and kotlinx ProtoBuf | TLS 1.3 + protobuf/gRPC control plane; UDP media with simple documented 20-byte header |
+| Raw TLS on 29150 carrying RSocket with custom MIME/routing metadata and kotlinx ProtoBuf | TLS 1.3-preferred (TLS 1.2 fallback on older Windows) + protobuf/gRPC control plane (planned); MVP currently uses 4-byte length-prefixed JSON frames; UDP media with simple documented 20-byte header |
 | Self-signed cert with `NotBefore == NotAfter`; server accepts any self-signed client certificate at TLS layer, relying on app approval | Normal certificate validity/rotation; pinned identities; approval required; TLS validation tightened |
 | `init.isAuthorized` request-stream + custom RSocket routes (35 routes) | Clear RPC names and explicit authorization matrix in one protobuf service |
 | Legacy 59100/59200 dual stack plus compatibility modes | New protocol only; clean cut (no legacy baggage) |
 | No NACK/PLC details observed in reverse; UDP loss shows up as `UDP_NOT_RECEIVING_PACKET` toast | NACK + Opus PLC/FEC + adaptive jitter buffer in core from day one |
-

@@ -3,7 +3,7 @@
 [![ci](https://github.com/wyt1203/audio-sync-wip/actions/workflows/ci.yml/badge.svg)](https://github.com/wyt1203/audio-sync-wip/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status: WIP / 0.1.0-wip.** Early foundation — protocol, crypto, jitter buffer and approval logic are in place and tested; real audio device I/O and the mobile/desktop apps are next. Star/watch to follow along.
+> **Status: WIP / 0.1.0-wip.** Foundation is in place and tested: protocol, crypto, jitter buffer, approval/pairing, a real Opus+UDP audio path (WAV-verified; WASAPI loopback/playback implemented, hardware not yet verified), and a TLS 1.3 control-plane foundation (device identity, SPKI pinning, QR pairing, approval channel). Next: discovery, fan-out, hardware verification, apps. Star/watch to follow along.
 
 **Hear your computer anywhere. Own the pipe.** AudioSync is an open, ultra-low-latency, end-to-end encrypted audio link between your devices — PC → phone, phone → PC, PC → PC, one listener or ten.
 
@@ -32,7 +32,7 @@ Host (Windows/macOS/Linux)                       Receiver (Windows/Android; iOS/
 │   → Opus 10/20 ms → seal AES-256-GCM ├────────►│                                      │
 │   → fan-out to N approved receivers  │         │  NACK/feedback ← stats               │
 │                                      │         │                                      │
-│ Control: TLS 1.3 + protobuf/gRPC     │◄───────►│ Control: TLS 1.3 + protobuf/gRPC      │
+│ Control: TLS 1.3 + framed JSON RPC     │◄───────►│ Control: TLS 1.3 + framed JSON RPC      │
 │  discovery · pairing · approval ·    │  TCP    │  (mDNS/QR to find, host approves)    │
 │  session mgmt · capabilities · stats │         │                                      │
 └──────────────────────────────────────┘         └──────────────────────────────────────┘
@@ -54,8 +54,9 @@ Host (Windows/macOS/Linux)                       Receiver (Windows/Android; iOS/
   - `PairingSession`: 6-digit code + 32-byte token, TTL, 5-attempt lockout, constant-time compare,
   - `DeviceIdentity`: `SHA-256(SPKI)` device IDs.
 - `AudioSync.Cli`: `audiosync demo` runs the real UDP + AES-256-GCM wire path against a deterministic synthetic network clock and prints delivery/PLC/jitter stats.
-- Tests: 31 xUnit cases covering codec, crypto, anti-replay, jitter/PLC, approval and pairing.
-- CI on GitHub Actions for Linux/Windows/macOS + CLI self-test.
+- **`AudioSync.Control`** (M1 foundation): `DeviceCredentials` (self-signed ECDSA P-256, 365-day validity, PEM export/load, deviceId = SHA-256(SPKI)), `DevicePin`, `TlsPeerValidator` (validity/ECDSA/self-signed chain + SPKI pin/allowlist), `TlsControl` (TLS 1.3 preferred, mandatory client cert, mutual pin verification; TLS 1.2 fallback on old Windows), `PairingQr`/`PairingOffer` (QR `audiosync://pair?...`, one-time token + 6-digit code + TTL), and `ControlClient`/`ControlServer` (4-byte length-prefixed JSON frames over TLS; RequestConnection, WatchApproval server-stream, CreateSession, local Approve/Deny wired to `HostApprovalGate`; gRPC/protobuf is a planned upgrade).
+- **`AudioSync.Host`** — real audio path (M0): `host` captures Windows WASAPI loopback (or reads a 48k/16-bit/stereo WAV), resamples to 48 kHz stereo, encodes Opus 10 ms frames (Concentus, 128 kbps default), seals with the core crypto and sends over UDP; `listener` receives/authenticates, jitter-buffers, decodes with Opus PLC and plays through NAudio or writes a WAV. Cross-platform build with OS guards; headless CI proves the WAV/UDP/Opus path, real loopback/device playback awaits a machine with speakers/mic.
+- Tests: 52 xUnit cases (31 core + 8 host + 13 control) covering codec, crypto, anti-replay, jitter/PLC, approval, pairing, Opus encode/decode + PLC, WAV validation, UDP loopback selftest, ECDSA/SPKI pinning, QR/token pairing, control frames and TLS handshake/approval integration. 7 TLS integration cases are skipped in the local Windows 10 sandbox (Schannel `AcquireCredentialsHandle 0x8009030D`) and are force-run in CI on Linux and Windows via the control self-test runner. CI runs on GitHub Actions for Linux/Windows/macOS + CLI/Host self-tests.
 
 ## Quick start
 
@@ -73,22 +74,38 @@ frames=120 sent=116 simulated_loss=4 received=116 auth_or_replay_failures=0
 playout: delivered=116 plc=4 total=120 jitter_buffer_target=3 jitter_ms=1.4 buffered=0
 ```
 
-No audio hardware is needed for the self-test. Real device I/O lands in milestone M1 (see [ROADMAP.md](ROADMAP.md)).
+Real audio path (Opus + UDP + WAV):
+
+```bash
+# deterministic in-memory/real-UDP Opus roundtrip (no hardware needed)
+dotnet run --project src/AudioSync.Host -c Release -- selftest
+
+# two-process PC→PC: host sends a 48k/16-bit/stereo WAV over UDP; listener writes what it decoded
+# (use --loopback / --device on Windows to use real audio devices)
+dotnet run --project src/AudioSync.Host -c Release -- host --wav input.wav --to 127.0.0.1:29162
+dotnet run --project src/AudioSync.Host -c Release -- listener --port 29162 --out-wav received.wav --seconds 2.2
+```
+
+`--loopback` and `--device` are implemented but not yet verified on hardware in our headless environment; `--wav`/`selftest` are covered by tests.
 
 ## Repository layout
 
 ```
 src/AudioSync.Core/       protocol, crypto, jitter buffer, approval, pairing
 src/AudioSync.Cli/        `audiosync` demo/selftest CLI
-tests/AudioSync.Core.Tests/  xUnit tests
+src/AudioSync.Host/       real audio path: WASAPI loopback/WAV → Opus → UDP → jitter/PLC → WAV/NAudio
+src/AudioSync.Control/    device identity, TLS 1.3 SPKI-pinned channel, QR pairing, approval channel
+src/AudioSync.Control.Tests/  control-plane tests
+tests/AudioSync.Core.Tests/   xUnit tests
+tests/AudioSync.Host.Tests/   xUnit tests + local reflection runner
 docs/                     architecture, protocol, premium parity, prior art
 .github/workflows/        ci, release, codeql
 ```
 
 ## Roadmap (short)
 
-- **M0 (now → 2 weeks)**: real Opus (`Concentus`/libopus) + Windows WASAPI loopback capture + playback; two-process PC→PC demo.
-- **M1**: TLS 1.3 control plane (protobuf/gRPC), device certificates + SPKI pin, host approval UI/CLI, mDNS + QR + manual address, reconnect, **multi-receiver fan-out**, adaptive + manual jitter buffer, diagnostics.
+- **M0 (done in 0.1.0-wip except hardware verification)**: real Opus (Concentus) + WASAPI loopback capture + playback + two-process PC→PC demo (`AudioSync.Host`); hardware loopback/playback still to verify on a machine with audio devices.
+- **M1**: finish control plane (TLS 1.3 + framed JSON now → gRPC/protobuf later), host approval UI/CLI, mDNS + manual address + QR, reconnect, **multi-receiver fan-out**, adaptive + manual jitter buffer, diagnostics.
 - **M2**: Android receiver (Oboe) + Android mic sender, multi-stream (system + mic), macOS/Linux capture, packaging & installers.
 - **M3**: WebRTC media for WAN/browser, multi-peer sessions, virtual audio devices (later), iOS receiver.
 

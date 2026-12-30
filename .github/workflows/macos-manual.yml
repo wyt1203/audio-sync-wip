@@ -1,0 +1,21 @@
+name: macos-manual
+
+# GitHub-hosted macOS runners on this repository are frequently queued/cancelled;
+# run this workflow manually when a macOS runner is available. Release binaries for
+# osx-x64/osx-arm64 are cross-published on Linux by release.yml.
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: dotnet restore AudioSync.sln
+      - run: dotnet build AudioSync.sln -c Release --no-restore
+      - run: dotnet test AudioSync.sln -c Release --no-build
+      - run: dotnet run --project src/AudioSync.Host -c Release --no-build -- selftest

@@ -19,13 +19,13 @@ Status legend: [x] done, [ ] planned. Dates are targets for a small team, not pr
 - [x] TLS 1.3 control-plane foundation: device certs (ECDSA P-256) + SPKI pin/allowlist + QR/6-digit pairing + framed JSON RPC (RequestConnection / WatchApproval / CreateSession) + HostApprovalGate integration — 0.1.0-wip; TLS integration tests run in CI
 - [ ] Upgrade control framing to gRPC/protobuf (or keep framed JSON with specs) and add capabilities/stats/revoke RPCs
 - [x] ECDSA P-256 device cert generation/storage + SPKI pin verification + QR pairing payload (`PairingQr`, `PairingOffer`) — 0.1.0-wip (see `AudioSync.Control`)
-- [ ] mDNS/DNS-SD `_audiosync._tcp`, optional UDP broadcast, manual address (QR + 6-digit code are implemented in `PairingQr`/`PairingOffer`; discovery pending)
-- [ ] **Unlimited receiver fan-out** (one host → N receivers, each with own session keys and sequence spaces)
+- [x] Discovery: UDP broadcast beacon/listener (`Discovery*`, port 59210) + mDNS `_audiosync._tcp` announce/browse (`MdnsDiscovery`, Makaretu 0.27.0) + QR (`PairingQr`/`PairingOffer`); live LAN mDNS not yet verified, manual-address UI wiring pending
+- [x] **Unlimited receiver fan-out** (one host → N receivers, each with own session keys and sequence spaces) — `MediaFanOut` + host `--to` multi-target, verified 1 host → 3 listeners (0.3.0-wip); dynamic join/leave via control sessions pending
 - [ ] Per-stream jitter buffer manual override + adaptive mode; stats UI/CLI (RTT, jitter, NACK recovery, PLC, under-run, bitrate)
 - [ ] NACK sender + retransmit cache + Opus FEC/DTX policies + keep-alive frames
-- [ ] Reconnect/resume; revoke approved devices; preference storage
+- [ ] Reconnect/resume; wire `TrustedDeviceStore` (implemented) into approval/revoke decisions; preference storage
 - [ ] Windows tray desktop UI: pending approval dialog, device list, source selection, latency preset, diagnostics
-- [ ] Android receiver app (Kotlin + Oboe; foreground service; WakeLock/WifiLock; NsdManager)
+- [x] Android receiver prototype (Kotlin, XML UI, UDP+AES-GCM+jitter+MediaCodec Opus+AudioTrack, partial WakeLock, CI debug APK) — 0.3.0-wip; foreground service/notification/NSD/control channel/Oboe hardening pending
 - [ ] Packaging: Windows installer + firewall rule; Android APK; GitHub Releases workflow
 - [ ] Acceptance: 1% random loss no perceived glitches; 3% burst (5 packets) PLC OK; NACK recovery >90%; 24 h under-run <0.1%; wrong-pin/unauthorized/replay/revoke tests pass; CPU within budget
 

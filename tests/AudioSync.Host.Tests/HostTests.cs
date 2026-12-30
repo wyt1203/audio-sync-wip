@@ -185,6 +185,67 @@ public class HostTests
     }
 
     [Fact]
+    public async Task HostSender_FanOut_DeliversToTwoIndependentListeners()
+    {
+        byte[] secretA = KeyDerivation.DeriveSecret("fanout-listener-a");
+        byte[] secretB = KeyDerivation.DeriveSecret("fanout-listener-b");
+        uint sessionA = 0x41535951u;
+        uint sessionB = 0x41535952u;
+        JitterBufferOptions options = new(FrameDurationMs: AudioConstants.FrameDurationMs, MinTargetFrames: 2, MaxTargetFrames: 12, InitialTargetFrames: 3, Adaptive: false);
+        using ListenerReceiver listenerA = new(0, secretA, sessionA, options);
+        using ListenerReceiver listenerB = new(0, secretB, sessionB, options);
+        MediaFanOutTarget[] targets =
+        {
+            new(new IPEndPoint(IPAddress.Loopback, listenerA.Port), secretA, sessionA, name: "a"),
+            new(new IPEndPoint(IPAddress.Loopback, listenerB.Port), secretB, sessionB, name: "b"),
+        };
+        using HostSender sender = new(targets);
+        MemoryPcmSink sinkA = new();
+        MemoryPcmSink sinkB = new();
+        const int frames = 40;
+        short[] tone = SelfTestRunner.BuildTone(frames);
+        Task sendTask = Task.Run(() =>
+        {
+            Stopwatch pacing = Stopwatch.StartNew();
+            for (int f = 0; f < frames; f++)
+            {
+                sender.SendFrame(tone.AsSpan(f * AudioConstants.FrameSamples, AudioConstants.FrameSamples));
+                Pacing.PreciseDelay(pacing, (f + 1) * 10.0);
+            }
+        });
+        Stopwatch overall = Stopwatch.StartNew();
+        while (overall.Elapsed < TimeSpan.FromSeconds(10) && (sinkA.FramesWritten < frames || sinkB.FramesWritten < frames))
+        {
+            listenerA.PollOnce(DateTimeOffset.UtcNow, sinkA);
+            listenerB.PollOnce(DateTimeOffset.UtcNow, sinkB);
+            if (sinkA.FramesWritten >= frames && sinkB.FramesWritten >= frames) break;
+            Thread.Sleep(1);
+        }
+        Task completed = await Task.WhenAny(sendTask, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(sendTask, completed);
+        await sendTask;
+        Assert.Equal(frames, sender.SentFrames);
+        Assert.Equal(0, sender.FailedSends);
+        Assert.Equal(2, sender.TargetCount);
+        IReadOnlyList<MediaFanOutTargetStats> stats = sender.Targets;
+        Assert.Equal(2, stats.Count);
+        Assert.All(stats, s => Assert.Equal(frames, s.Sent));
+        Assert.All(stats, s => Assert.Equal(0, s.Failed));
+        Assert.Equal(0, listenerA.AuthFailed);
+        Assert.Equal(0, listenerB.AuthFailed);
+        Assert.Equal(frames, listenerA.AudioPackets);
+        Assert.Equal(frames, listenerB.AudioPackets);
+        Assert.InRange(sinkA.FramesWritten, frames, frames + 5);
+        Assert.InRange(sinkB.FramesWritten, frames, frames + 5);
+        Assert.True(Rms(sinkA.Samples.ToArray()) > 500);
+        Assert.True(Rms(sinkB.Samples.ToArray()) > 500);
+        byte[] wavA = WavPcm16.EncodeToBytes(sinkA.Samples);
+        byte[] wavB = WavPcm16.EncodeToBytes(sinkB.Samples);
+        Assert.True(WavPcm16.Inspect(wavA).Rms > 500);
+        Assert.True(WavPcm16.Inspect(wavB).Rms > 500);
+    }
+
+    [Fact]
     public void CliSelftest_ReturnsZero()
     {
         int exit = Program.Main(new[] { "selftest", "--frames", "10" });

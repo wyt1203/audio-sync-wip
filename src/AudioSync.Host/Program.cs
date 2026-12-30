@@ -47,7 +47,7 @@ internal static class Cli
             int equals = arg.IndexOf('=');
             if (equals > 0)
             {
-                result[arg[..equals]] = arg[(equals + 1)..];
+                AddOption(result, arg[..equals], arg[(equals + 1)..]);
             }
             else if (BooleanFlags.Contains(arg))
             {
@@ -56,10 +56,17 @@ internal static class Cli
             else
             {
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) throw new CliException($"missing value for {arg}");
-                result[arg] = args[++i];
+                AddOption(result, arg, args[++i]);
             }
         }
         return result;
+    }
+
+    private static void AddOption(Dictionary<string, string> options, string key, string value)
+    {
+        // --to may be repeated (and each occurrence may itself be a comma-separated list) to fan out to several receivers.
+        if (key == "--to" && options.TryGetValue(key, out string? existing)) options[key] = existing + "," + value;
+        else options[key] = value;
     }
 
     private static string GetPassphrase(Dictionary<string, string> options)
@@ -85,7 +92,10 @@ internal static class Cli
     private static int RunHost(Dictionary<string, string> options)
     {
         string passphrase = GetPassphrase(options);
-        if (!options.TryGetValue("--to", out string? to)) throw new CliException("host requires --to <host:port>");
+        if (!options.TryGetValue("--to", out string? to)) throw new CliException("host requires --to <host:port>[,<host:port>...] (the option may also be repeated)");
+        List<IPEndPoint> endpoints = to.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(ResolveEndpoint).ToList();
+        if (endpoints.Count == 0) throw new CliException("host requires at least one --to <host:port>");
+        if (endpoints.Count > 64) throw new CliException("at most 64 receivers are supported by this reference host");
         bool useWav = options.ContainsKey("--wav");
         bool useLoopback = options.ContainsKey("--loopback");
         if (useWav && useLoopback) throw new CliException("choose either --wav or --loopback, not both");
@@ -93,12 +103,13 @@ internal static class Cli
         int bitrate = AudioConstants.DefaultBitrate;
         if (options.TryGetValue("--bitrate", out string? bitrateText) && (!int.TryParse(bitrateText, out bitrate) || bitrate < 6000 || bitrate > 510000))
             throw new CliException("--bitrate must be 6000..510000 bps");
-        IPEndPoint destination = ResolveEndpoint(to);
         byte[] secret = KeyDerivation.DeriveSecret(passphrase);
+        List<MediaFanOutTarget> targets = endpoints.Select((endpoint, index) =>
+            new MediaFanOutTarget(endpoint, secret, AudioConstants.SessionId, initialSequence: 0, name: $"receiver-{index + 1}")).ToList();
         using CancellationTokenSource cts = CreateCancellation(options);
         using IPcmFrameSource source = useWav ? new WavPcm16FrameSource(options["--wav"]) : new LoopbackFrameSource();
-        using HostSender sender = new(destination, secret, AudioConstants.SessionId, bitrate);
-        Console.WriteLine($"host: {source.Description} -> udp://{destination} | 48 kHz stereo Opus 10 ms ({(ushort)480} samples/ch) | AES-256-GCM | session=0x{AudioConstants.SessionId:X8} roles=host->receiver");
+        using HostSender sender = new(targets, bitrate);
+        Console.WriteLine($"host: {source.Description} -> {targets.Count} receiver(s) [{string.Join(", ", endpoints.Select(e => $"udp://{e}"))}] | 48 kHz stereo Opus 10 ms ({(ushort)480} samples/ch) | AES-256-GCM | session=0x{AudioConstants.SessionId:X8} roles=host->receiver");
         try
         {
             if (useWav)
@@ -118,7 +129,12 @@ internal static class Cli
             }
         }
         catch (OperationCanceledException) { }
-        Console.WriteLine($"host: sent_frames={sender.SentFrames} sent_bytes={sender.SentBytes} session=0x{AudioConstants.SessionId:X8}");
+        Console.WriteLine($"host: sent_frames={sender.SentFrames} sent_bytes={sender.SentBytes} failed_sends={sender.FailedSends} targets={sender.TargetCount} session=0x{AudioConstants.SessionId:X8}");
+        foreach (MediaFanOutTargetStats stat in sender.Targets)
+        {
+            string error = stat.LastError is null ? "" : $" last_error={stat.LastError}";
+            Console.WriteLine($"host: target name={stat.Name} endpoint={stat.Endpoint} session=0x{stat.SessionId:X8} pipeline={stat.PipelineId} stream={stat.StreamId} next_seq={stat.NextSequence} sent={stat.Sent} failed={stat.Failed} bytes={stat.Bytes}{error}");
+        }
         return 0;
     }
 
@@ -187,11 +203,12 @@ internal static class Cli
         Console.WriteLine("audiosync-host — AudioSync 1.0 host/listener reference audio path (48 kHz stereo, Opus 10 ms, AES-GCM over UDP)");
         Console.WriteLine();
         Console.WriteLine("Usage:");
-        Console.WriteLine("  audiosync-host host --passphrase <pass> [--wav <in.wav> | --loopback] --to <host:port> [--bitrate <bps>] [--seconds <n>]");
+        Console.WriteLine("  audiosync-host host --passphrase <pass> [--wav <in.wav> | --loopback] --to <host:port>[,<host:port>...] [--bitrate <bps>] [--seconds <n>]");
         Console.WriteLine("  audiosync-host listener --passphrase <pass> [--port 29160] [--out-wav <out.wav> | --device] [--seconds <n>]");
         Console.WriteLine("  audiosync-host selftest [--frames 100]");
         Console.WriteLine();
         Console.WriteLine("host:     --wav requires stereo 48 kHz 16-bit PCM WAV (partial final frame is padded); --loopback uses Windows WASAPI loopback of the default playback device (resampled to 48 kHz stereo 16-bit).");
+        Console.WriteLine("          Multiple receivers: comma-separated --to list and/or repeated --to; each frame is Opus-encoded once and sealed separately per receiver (own MediaProtector, sequence, timestamp, counters).");
         Console.WriteLine("          Quoting frames are sent at real-time 10 ms pacing; --seconds gives an automatic graceful stop; Ctrl+C stops both commands.");
         Console.WriteLine("listener: defaults to --port 29160 and --device (Windows waveOut); use --out-wav to write a 48 kHz stereo 16-bit WAV. --device requires Windows.");
         Console.WriteLine("keys:     SHA-256(UTF-8 passphrase) = 32-byte session secret; host roles host->receiver, listener roles receiver->host; session id fixed 0x4153594E (\"ASYN\").");
@@ -200,6 +217,7 @@ internal static class Cli
         Console.WriteLine("Examples:");
         Console.WriteLine("  audiosync-host listener --passphrase secret --port 29160 --out-wav received.wav");
         Console.WriteLine("  audiosync-host host --passphrase secret --wav test48k.wav --to 127.0.0.1:29160");
+        Console.WriteLine("  audiosync-host host --passphrase secret --wav test48k.wav --to 127.0.0.1:29161,127.0.0.1:29162 --to 127.0.0.1:29163");
         Console.WriteLine("  audiosync-host selftest");
     }
 }

@@ -3,7 +3,7 @@
 [![ci](https://github.com/wyt1203/audio-sync-wip/actions/workflows/ci.yml/badge.svg)](https://github.com/wyt1203/audio-sync-wip/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status: WIP / 0.1.0-wip.** Foundation is in place and tested: protocol, crypto, jitter buffer, approval/pairing, a real Opus+UDP audio path (WAV-verified; WASAPI loopback/playback implemented, hardware not yet verified), and a TLS 1.3 control-plane foundation (device identity, SPKI pinning, QR pairing, approval channel). Next: discovery, fan-out, hardware verification, apps. Star/watch to follow along.
+> **Status: WIP / 0.3.0-wip (prerelease).** Working foundation: protocol, crypto, jitter buffer, approval/pairing, real Opus+UDP audio (WAV-verified; WASAPI loopback/playback implemented, hardware not yet verified), TLS 1.3 control-plane foundation, **multi-receiver fan-out (encode once → unlimited receivers)**, **UDP + mDNS discovery**, **trusted-device store**, and an **Android receiver prototype** built in CI. Next: control-plane↔media glue (`host serve` / `listener connect`), host UI, hardware verification. Pre-release binaries: [v0.3.0-wip](https://github.com/wyt1203/audio-sync-wip/releases/tag/v0.3.0-wip). Star/watch to follow along.
 
 **Hear your computer anywhere. Own the pipe.** AudioSync is an open, ultra-low-latency, end-to-end encrypted audio link between your devices — PC → phone, phone → PC, PC → PC, one listener or ten.
 
@@ -54,9 +54,12 @@ Host (Windows/macOS/Linux)                       Receiver (Windows/Android; iOS/
   - `PairingSession`: 6-digit code + 32-byte token, TTL, 5-attempt lockout, constant-time compare,
   - `DeviceIdentity`: `SHA-256(SPKI)` device IDs.
 - `AudioSync.Cli`: `audiosync demo` runs the real UDP + AES-256-GCM wire path against a deterministic synthetic network clock and prints delivery/PLC/jitter stats.
+- **`MediaFanOut`** (Core, M1): encode once, seal once per receiver — each target gets its own `MediaProtector` (per-session secret derived with HKDF), `sessionId`, `pipelineId/streamId`, independent `sequence`/timestamp. A seal/send failure for one target is counted and never blocks the others. Thread-safe per-target stats. Host CLI accepts multiple targets: `--to 127.0.0.1:29171,127.0.0.1:29172 --to 127.0.0.1:29173` (up to 64). Verified 1 host → 3 listeners, all 100/100 authenticated.
+- **Discovery & trusted devices** (Control, M1): `DiscoveryBeaconCodec` (v/id/name/port/caps/ts JSON ≤1024 B), `DiscoveryBroadcaster` (UDP 59210, 5 s default), `DiscoveryListener` (dedupe/update/TTL expiry + events); `MdnsDiscovery` announces/browses `_audiosync._tcp` with TXT `v=1/id/name/caps` and SRV port via Makaretu.Dns.Multicast 0.27.0 (profile/TXT/SRV unit-tested; **live multicast on a real LAN not yet verified**); `TrustedDeviceStore` (atomic JSON persistence of deviceId/name/features/approvedAt/lastSeen, upsert/revoke/query, corrupt-file quarantine; not yet wired into approval decisions).
+- **Android receiver prototype** (`android/`): single-Activity Kotlin app (XML UI) — UDP receive → 20-byte header → HKDF/AES-256-GCM/replay window → jitter buffer → `MediaCodec` `audio/opus` → `AudioTrack` 48 kHz stereo. Defaults align with Host (`29162`, sessionId `0x4153594E`, passphrase `audiosync-demo-passphrase`). Built by `.github/workflows/android.yml` into a debug APK artifact. Limitations: MediaCodec has no explicit Opus PLC (silence fill), no foreground service/notification/NSD/control channel yet, **not yet run on a device**.
 - **`AudioSync.Control`** (M1 foundation): `DeviceCredentials` (self-signed ECDSA P-256, 365-day validity, PEM export/load, deviceId = SHA-256(SPKI)), `DevicePin`, `TlsPeerValidator` (validity/ECDSA/self-signed chain + SPKI pin/allowlist), `TlsControl` (TLS 1.3 preferred, mandatory client cert, mutual pin verification; TLS 1.2 fallback on old Windows), `PairingQr`/`PairingOffer` (QR `audiosync://pair?...`, one-time token + 6-digit code + TTL), and `ControlClient`/`ControlServer` (4-byte length-prefixed JSON frames over TLS; RequestConnection, WatchApproval server-stream, CreateSession, local Approve/Deny wired to `HostApprovalGate`; gRPC/protobuf is a planned upgrade).
 - **`AudioSync.Host`** — real audio path (M0): `host` captures Windows WASAPI loopback (or reads a 48k/16-bit/stereo WAV), resamples to 48 kHz stereo, encodes Opus 10 ms frames (Concentus, 128 kbps default), seals with the core crypto and sends over UDP; `listener` receives/authenticates, jitter-buffers, decodes with Opus PLC and plays through NAudio or writes a WAV. Cross-platform build with OS guards; headless CI proves the WAV/UDP/Opus path, real loopback/device playback awaits a machine with speakers/mic.
-- Tests: 52 xUnit cases (31 core + 8 host + 13 control) covering codec, crypto, anti-replay, jitter/PLC, approval, pairing, Opus encode/decode + PLC, WAV validation, UDP loopback selftest, ECDSA/SPKI pinning, QR/token pairing, control frames and TLS handshake/approval integration. 7 TLS integration cases are skipped in the local Windows 10 sandbox (Schannel `AcquireCredentialsHandle 0x8009030D`) and are force-run in CI on Linux and Windows via the control self-test runner. CI runs on GitHub Actions for Linux/Windows/macOS + CLI/Host self-tests.
+- Tests: 63 xUnit cases (35 core + 9 host + 19 control) covering codec, crypto, anti-replay, jitter/PLC, approval, pairing, Opus encode/decode + PLC, WAV validation, UDP loopback, fan-out, ECDSA/SPKI pinning, QR/token pairing, control frames, TLS/approval integration, UDP discovery, mDNS profile/TXT/SRV and trusted-device persistence. 7 TLS integration cases are skipped in the local Windows 10 sandbox (Schannel `AcquireCredentialsHandle 0x8009030D`) and are force-run in CI on Linux and Windows via the control self-test runner. CI runs on GitHub Actions for Linux/Windows/macOS + CLI/Host self-tests; a separate workflow builds the Android debug APK.
 
 ## Quick start
 
@@ -88,6 +91,17 @@ dotnet run --project src/AudioSync.Host -c Release -- listener --port 29162 --ou
 
 `--loopback` and `--device` are implemented but not yet verified on hardware in our headless environment; `--wav`/`selftest` are covered by tests.
 
+Fan-out (one host → many listeners, free forever):
+
+```bash
+# start N listeners on different ports (each writes its own WAV)
+dotnet run --project src/AudioSync.Host -c Release -- listener --port 29171 --out-wav l1.wav --seconds 3 --passphrase fanout-demo
+#... repeat for 29172, 29173
+dotnet run --project src/AudioSync.Host -c Release -- host --passphrase fanout-demo --wav input.wav --to 127.0.0.1:29171,127.0.0.1:29172 --to 127.0.0.1:29173
+```
+
+Android debug APK is built by the `android` workflow (artifact `audiosync-receiver-debug`).
+
 ## Repository layout
 
 ```
@@ -98,14 +112,15 @@ src/AudioSync.Control/    device identity, TLS 1.3 SPKI-pinned channel, QR pairi
 src/AudioSync.Control.Tests/  control-plane tests
 tests/AudioSync.Core.Tests/   xUnit tests
 tests/AudioSync.Host.Tests/   xUnit tests + local reflection runner
+android/                  Android receiver prototype (Kotlin, Gradle, MediaCodec/AudioTrack)
 docs/                     architecture, protocol, premium parity, prior art
-.github/workflows/        ci, release, codeql
+.github/workflows/        ci, release, codeql, android
 ```
 
 ## Roadmap (short)
 
 - **M0 (done in 0.1.0-wip except hardware verification)**: real Opus (Concentus) + WASAPI loopback capture + playback + two-process PC→PC demo (`AudioSync.Host`); hardware loopback/playback still to verify on a machine with audio devices.
-- **M1**: finish control plane (TLS 1.3 + framed JSON now → gRPC/protobuf later), host approval UI/CLI, mDNS + manual address + QR, reconnect, **multi-receiver fan-out**, adaptive + manual jitter buffer, diagnostics.
+- **M1**: finish control plane (TLS 1.3 + framed JSON now → gRPC/protobuf later), host approval UI/CLI, wire discovery + trusted devices into CLI/UI, reconnect, **multi-receiver fan-out** (core + host CLI done; dynamic join with control sessions pending), adaptive + manual jitter buffer, diagnostics, Android receiver.
 - **M2**: Android receiver (Oboe) + Android mic sender, multi-stream (system + mic), macOS/Linux capture, packaging & installers.
 - **M3**: WebRTC media for WAN/browser, multi-peer sessions, virtual audio devices (later), iOS receiver.
 

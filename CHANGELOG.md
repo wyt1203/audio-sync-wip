@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0-wip] — 2026-12-30
+
+First public pre-release tag (`v0.2.0-wip`, GitHub prerelease on `main`).
+
+- Published six self-contained single-file binaries: `audiosync-linux-x64`, `audiosync-linux-arm64`, `audiosync-osx-x64`, `audiosync-osx-arm64`, `audiosync-win-x64.exe`, `audiosync-win-arm64.exe`.
+- Feature set as described under 0.1.0-wip (Core + Host + Control). Local runner checks: Core 31/31, Host 8/8, Control 6/6 pass; 7 Control TLS integration tests are skipped on this Windows 10 sandbox (Schannel 0x8009030D) and are intended to run in CI.
+
 ## [0.1.0-wip] — 2026-12-30
 
 Initial public foundation.

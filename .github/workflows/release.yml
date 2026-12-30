@@ -27,12 +27,26 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 9.0.x
-      - name: Publish self-contained single-file binary
-        run: dotnet publish src/AudioSync.Cli -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o publish
+      - name: Publish self-contained single-file binaries (CLI demo + Host)
+        shell: bash
+        run: |
+          set -euo pipefail
+          RID="${{ matrix.rid }}"
+          dotnet publish src/AudioSync.Cli -c Release -r "$RID" --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o pubcli
+          dotnet publish src/AudioSync.Host -c Release -r "$RID" --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o pubhost
+          mkdir -p out
+          if [[ "$RID" == win-* ]]; then
+            cp pubcli/*.exe "out/audiosync-$RID.exe"
+            cp pubhost/*.exe "out/audiosync-host-$RID.exe"
+          else
+            cp pubcli/AudioSync.Cli "out/audiosync-$RID"
+            cp pubhost/audiosync-host "out/audiosync-host-$RID"
+          fi
+          ls -l out
       - uses: actions/upload-artifact@v4
         with:
           name: audiosync-${{ matrix.rid }}
-          path: publish/*
+          path: out/*
           if-no-files-found: error
 
   release:
@@ -45,26 +59,12 @@ jobs:
         with:
           path: dist
           pattern: audiosync-*
-      - name: Normalize per-RID asset names
-        run: |
-          set -euo pipefail
-          mkdir -p release
-          for d in dist/audiosync-*; do
-            rid="${d##*/audiosync-}"
-            for f in "$d"/*; do
-              [ -f "$f" ] || continue
-              base="$(basename "$f")"
-              case "$base" in
-                *.pdb) continue ;;
-                *.exe) cp "$f" "release/audiosync-$rid.exe" ;;
-                *) cp "$f" "release/audiosync-$rid" ;;
-              esac
-            done
-          done
-          ls -l release
+          merge-multiple: true
+      - name: List release files
+        run: ls -l dist
       - uses: softprops/action-gh-release@v2
         with:
-          files: release/*
+          files: dist/*
           generate_release_notes: true
           draft: false
           prerelease: true

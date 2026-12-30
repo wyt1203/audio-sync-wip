@@ -17,13 +17,13 @@
 | `MediaProtector` | datagram seal/open, HKDF keys, AES-256-GCM, replay window | **implemented + tested** | additional key rotation, feedback key separation |
 | `JitterBuffer` | ordered playout, adaptive target, PLC markers, NACK hints | **implemented + tested** | manual pinning, NACK scheduler, stats snapshot |
 | `MediaTransport` | UDP loopback today; WebRTC later; abstraction used by fan-out | UDP used in CLI demo | interface + implementation split (M1) |
-| `FanOut` | encode once, seal/send per receiver with independent sequence/session state | planned | M1 — core of free multi-device support |
+| `FanOut` | encode once, seal/send per receiver with independent sequence/session state | **implemented** `MediaFanOut`: per-target secret/session/seq, isolated failures, thread-safe stats; Host `--to` multi-target verified 1→3 | dynamic join/leave from control sessions (M1 glue) |
 | `ControlServer/Client` | TLS 1.3 control channel: pairing, approval, capabilities, session setup, stats, revoke | **implemented foundation**: `TlsControl` (mTLS + SPKI pin), `PairingQr`/`PairingOffer`, `ControlServer`/`ControlClient` with 4-byte length-prefixed JSON frames (RequestConnection, WatchApproval server-stream, CreateSession, local Approve/Deny); 6 unit tests pass locally, 7 TLS integration tests run in CI | finish mDNS discovery, revoke/persistence, rate limits; upgrade to gRPC/protobuf when tooling is available |
 | `DeviceIdentityStore` | ECDSA P-256 cert/key generation, `deviceId = SHA-256(SPKI)`, approved-device storage | **implemented** `DeviceCredentials` (self-signed 365-day P-256, PEM export/load, SPKI deviceId) + `DevicePin`/`TlsPeerValidator`; approved-device persistence/revoke pending | persistence + rotation/revocation M1 |
-| `Discovery` | mDNS/DNS-SD `_audiosync._tcp`, optional UDP broadcast, QR, manual address | — | M1 |
+| `Discovery` | mDNS/DNS-SD `_audiosync._tcp`, UDP broadcast beacon, QR, manual address | **implemented** `DiscoveryBeaconCodec`/`Broadcaster`/`Listener` (UDP 59210, TTL/dedupe), `MdnsDiscovery` (Makaretu: announce/browse + TXT/SRV; live multicast unverified), `PairingQr`, `TrustedDeviceStore` (JSON, atomic, corrupt quarantine) | wire into CLI/UI; live LAN mDNS test; link store to approvals |
 | `CLI` | `audiosync demo`/`selftest`, later `serve`/`listen`/`devices`/`pair` | **demo works** | M1 serve/listen with real audio |
 | Desktop UI | tray, pending approval, devices, source/output selection, stats | — | M1 |
-| Android app | Kotlin + Oboe receiver, mic sender, foreground service | — | M2 |
+| Android app | Kotlin receiver: UDP + protocol v1 + AES-GCM + jitter + MediaCodec Opus + AudioTrack | **prototype** in `android/` (single Activity, XML UI, builds debug APK in CI; not device-tested) | foreground service/NSD/control channel, mic sender, Oboe/MediaCodec hardening (M2) |
 
 ## 3. Threading & latency rules
 

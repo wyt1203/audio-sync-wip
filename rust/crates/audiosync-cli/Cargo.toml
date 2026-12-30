@@ -1,0 +1,20 @@
+[package]
+name = "audiosync-cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "AudioSync Rust demo and benchmark CLI (audiosync-rs)"
+
+[lib]
+name = "audiosync_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "audiosync-rs"
+path = "src/main.rs"
+
+[dependencies]
+audiosync-proto = { path = "../audiosync-proto" }
+audiosync-crypto = { path = "../audiosync-crypto" }
+audiosync-jitter = { path = "../audiosync-jitter" }
+audiosync-media = { path = "../audiosync-media" }

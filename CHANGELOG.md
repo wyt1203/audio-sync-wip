@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.4.0-wip] — 2026-12-30
+
+- **Rust native core** (`rust/`, workspace with glob members):
+  - `audiosync-proto`: zero-alloc 20-byte MediaHeader, replay window, device identity.
+  - `audiosync-crypto`: HKDF-SHA256 per-direction keys, AES-256-GCM (AAD=header), zero-alloc seal_into/open_into/open_in_place, replay.
+  - `audiosync-jitter`: fixed-capacity ring buffer, zero-alloc offer/pop, PLC markers, NACK hints, adaptive target.
+  - `audiosync-media`: MediaFanOut per-target keys/session/seq, failure isolation, thread-safe stats, zero-alloc send_into.
+  - `audiosync-cli` (`audiosync-rs`): demo (real UDP + AES-GCM + N receivers + synthetic clock) and bench (seal/open + jitter ns/op + allocator counts).
+  - 38 tests pass locally; fmt/clippy clean; zero-allocation assertions on hot paths.
+- `docs/PERFORMANCE.md` + `scripts/measure_android_startup.ps1` / `measure_latency_template.py`: hard performance gates and measurement methodology (targets, not yet measured numbers).
+- `.github/workflows/rust.yml` (Ubuntu/Windows: fmt, clippy, tests, demo, bench); release workflow adds Rust CLI x64 binaries (Windows/Linux).
+
+## [0.3.0-wip] — 2026-12-30
+
+Pre-release foundation with unlimited fan-out, UDP + mDNS discovery, trusted-device store, and an Android receiver prototype.
+
+- Multi-receiver fan-out (encode once → unlimited receivers), UDP + mDNS discovery, trusted-device store, Android receiver prototype built in CI.
+- CI: Ubuntu/Windows on push/PR; macOS tests moved to manual `macos-manual.yml`; Android build in `android.yml`. Release `v0.3.0-wip` published (13 assets: 6 host binaries, 6 RID binaries, receiver debug APK).
+- Local runner status: Core 31/31, Host 8/8, Control 6/6 pass; 7 Control TLS integration tests skipped on this Windows 10 sandbox (run on Linux/Windows CI).
+- Next: control-plane↔media glue (`host serve` / `listener connect`), host UI, hardware verification.
+
 ## [0.2.0-wip] — 2026-12-30
 
 First public pre-release tag (`v0.2.0-wip`, GitHub prerelease on `main`).

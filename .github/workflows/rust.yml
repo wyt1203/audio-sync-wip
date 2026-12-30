@@ -1,0 +1,48 @@
+name: rust
+
+on:
+  push:
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust.yml'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'rust -> target'
+      - name: Format check
+        run: cargo fmt --all -- --check
+        working-directory: rust
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: rust
+      - name: Tests (release)
+        run: cargo test --workspace --release
+        working-directory: rust
+      - name: Demo (real UDP + AES-256-GCM)
+        run: cargo run --release -p audiosync-cli -- demo --frames 120 --loss 3
+        working-directory: rust
+      - name: Bench (seal/open + jitter)
+        run: cargo run --release -p audiosync-cli -- bench
+        working-directory: rust

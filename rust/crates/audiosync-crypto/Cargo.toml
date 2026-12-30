@@ -1,0 +1,13 @@
+[package]
+name = "audiosync-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AudioSync v1 media datagram protection: HKDF-SHA256 direction keys, AES-256-GCM, replay window"
+
+[dependencies]
+audiosync-proto = { path = "../audiosync-proto" }
+aes-gcm = { workspace = true }
+hkdf = { workspace = true }
+sha2 = { workspace = true }

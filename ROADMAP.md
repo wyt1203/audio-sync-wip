@@ -46,3 +46,12 @@ Status legend: [x] done, [ ] planned. Dates are targets for a small team, not pr
 ## Non-goals (for now)
 Paywalls, ads, time-limited sessions, device-count limits, closed cloud dependency. If you see one of these in AudioSync, file a bug.
 
+
+## Rust native core (0.4.0-wip, extreme-performance path)
+
+- [x] `audiosync-proto`, `audiosync-crypto`, `audiosync-jitter`, `audiosync-media`, `audiosync-cli` crates; 38 tests; zero-allocation assertions; `rust.yml` CI runs fmt/clippy/tests/demo/bench on Ubuntu + Windows
+- [x] Hard performance gates + measurement scripts documented in `docs/PERFORMANCE.md` and `scripts/`
+- [ ] Rust audio path: WASAPI loopback capture + libopus encode/decode + playback (replace the .NET Host hot path)
+- [ ] Rust control plane: TLS 1.3 / SPKI pinning / discovery / trusted store (replace .NET Control)
+- [ ] Native desktop UI (egui/native) with fast first frame; startup milestones instrumented
+- [ ] Android JNI/FFI to Rust core + Baseline Profiles; hardware measurements (first frame, end-to-end latency, RSS/CPU)

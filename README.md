@@ -3,7 +3,7 @@
 [![ci](https://github.com/wyt1203/audio-sync-wip/actions/workflows/ci.yml/badge.svg)](https://github.com/wyt1203/audio-sync-wip/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status: WIP / 0.3.0-wip (prerelease).** Working foundation: protocol, crypto, jitter buffer, approval/pairing, real Opus+UDP audio (WAV-verified; WASAPI loopback/playback implemented, hardware not yet verified), TLS 1.3 control-plane foundation, **multi-receiver fan-out (encode once → unlimited receivers)**, **UDP + mDNS discovery**, **trusted-device store**, and an **Android receiver prototype** built in CI. Next: control-plane↔media glue (`host serve` / `listener connect`), host UI, hardware verification. Pre-release binaries: [v0.3.0-wip](https://github.com/wyt1203/audio-sync-wip/releases/tag/v0.3.0-wip). Star/watch to follow along.
+> **Status: WIP / 0.4.0-wip (prerelease).** Working foundation: protocol, crypto, jitter buffer, approval/pairing, real Opus+UDP audio (WAV-verified; WASAPI loopback/playback implemented, hardware not yet verified), TLS 1.3 control-plane foundation, **multi-receiver fan-out (encode once → unlimited receivers)**, **UDP + mDNS discovery**, **trusted-device store**, an **Android receiver prototype** built in CI, and a new **Rust native core** (zero-GC, zero-allocation hot paths, 38 tests + bench). Next: Rust audio/control, control-plane↔media glue (`host serve` / `listener connect`), host UI, hardware verification. Pre-release binaries: [v0.4.0-wip](https://github.com/wyt1203/audio-sync-wip/releases/tag/v0.4.0-wip). Star/watch to follow along.
 
 **Hear your computer anywhere. Own the pipe.** AudioSync is an open, ultra-low-latency, end-to-end encrypted audio link between your devices — PC → phone, phone → PC, PC → PC, one listener or ten.
 
@@ -43,7 +43,7 @@ Host (Windows/macOS/Linux)                       Receiver (Windows/Android; iOS/
 - **Transport abstraction**: `MediaTransport` so a WebRTC implementation (ICE/STUN/TURN, DTLS-SRTP, NetEq, GCC) can be plugged in later without changing the product.
 - Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/PROTOCOL.md](docs/PROTOCOL.md) · [ROADMAP.md](ROADMAP.md).
 
-## What works today (0.1.0-wip)
+## What works today (0.4.0-wip)
 
 - `AudioSync.Core` (.NET 9, no external runtime deps):
   - 20-byte big-endian media header codec (version/type/flags/codec/frame duration/payload length/session/pipeline/stream/sequence/timestamp),
@@ -59,7 +59,36 @@ Host (Windows/macOS/Linux)                       Receiver (Windows/Android; iOS/
 - **Android receiver prototype** (`android/`): single-Activity Kotlin app (XML UI) — UDP receive → 20-byte header → HKDF/AES-256-GCM/replay window → jitter buffer → `MediaCodec` `audio/opus` → `AudioTrack` 48 kHz stereo. Defaults align with Host (`29162`, sessionId `0x4153594E`, passphrase `audiosync-demo-passphrase`). Built by `.github/workflows/android.yml` into a debug APK artifact. Limitations: MediaCodec has no explicit Opus PLC (silence fill), no foreground service/notification/NSD/control channel yet, **not yet run on a device**.
 - **`AudioSync.Control`** (M1 foundation): `DeviceCredentials` (self-signed ECDSA P-256, 365-day validity, PEM export/load, deviceId = SHA-256(SPKI)), `DevicePin`, `TlsPeerValidator` (validity/ECDSA/self-signed chain + SPKI pin/allowlist), `TlsControl` (TLS 1.3 preferred, mandatory client cert, mutual pin verification; TLS 1.2 fallback on old Windows), `PairingQr`/`PairingOffer` (QR `audiosync://pair?...`, one-time token + 6-digit code + TTL), and `ControlClient`/`ControlServer` (4-byte length-prefixed JSON frames over TLS; RequestConnection, WatchApproval server-stream, CreateSession, local Approve/Deny wired to `HostApprovalGate`; gRPC/protobuf is a planned upgrade).
 - **`AudioSync.Host`** — real audio path (M0): `host` captures Windows WASAPI loopback (or reads a 48k/16-bit/stereo WAV), resamples to 48 kHz stereo, encodes Opus 10 ms frames (Concentus, 128 kbps default), seals with the core crypto and sends over UDP; `listener` receives/authenticates, jitter-buffers, decodes with Opus PLC and plays through NAudio or writes a WAV. Cross-platform build with OS guards; headless CI proves the WAV/UDP/Opus path, real loopback/device playback awaits a machine with speakers/mic.
-- Tests: 63 xUnit cases (35 core + 9 host + 19 control) covering codec, crypto, anti-replay, jitter/PLC, approval, pairing, Opus encode/decode + PLC, WAV validation, UDP loopback, fan-out, ECDSA/SPKI pinning, QR/token pairing, control frames, TLS/approval integration, UDP discovery, mDNS profile/TXT/SRV and trusted-device persistence. 7 TLS integration cases are skipped in the local Windows 10 sandbox (Schannel `AcquireCredentialsHandle 0x8009030D`) and are force-run in CI on Linux and Windows via the control self-test runner. CI runs on GitHub Actions for Linux/Windows (`ci.yml`) + CLI/Host self-tests; macOS runtime tests moved to the manual `macos-manual.yml` workflow because GitHub-hosted macOS runners were being queue-cancelled (release jobs cross-publish osx-x64/osx-arm64 from Linux). A separate workflow builds the Android debug APK (artifact `audiosync-receiver-debug`, ~0.8 MB).
+- Tests: **Rust 38 tests** across 5 crates (`cargo test --workspace --release`, fmt/clippy clean, zero-allocation assertions) + **.NET 63 xUnit cases** (35 core + 9 host + 19 control) covering codec, crypto, anti-replay, jitter/PLC, approval, pairing, Opus encode/decode + PLC, WAV validation, UDP loopback, fan-out, ECDSA/SPKI pinning, QR/token pairing, control frames, TLS/approval integration, UDP discovery, mDNS profile/TXT/SRV and trusted-device persistence. 7 TLS integration cases are skipped in the local Windows 10 sandbox (Schannel `AcquireCredentialsHandle 0x8009030D`) and are force-run in CI on Linux and Windows via the control self-test runner. CI: `ci.yml` (Ubuntu/Windows) + `rust.yml` (Ubuntu/Windows) + manual `macos-manual.yml` + release workflow + Android debug APK workflow.
+
+
+## Rust native core (0.4.0-wip) — the extreme-performance path
+
+The C#/.NET prototype proved the protocol, security and product features. The performance-critical core now has a clean-room Rust implementation (`rust/`): **no GC, no heap allocations in steady-state hot paths, fixed-capacity buffers, caller-provided seal buffers, release profile with thin LTO + `panic=abort` + strip + codegen-units=1**.
+
+| Crate | What it does | Verified |
+|---|---|---|
+| `audiosync-proto` | 20-byte media header encode/parse (zero-alloc), 64-packet replay window, `deviceId = SHA-256(SPKI)` | 6 tests |
+| `audiosync-crypto` | HKDF-SHA256 per-direction keys, AES-256-GCM (header as AAD, nonce=sessionId‖0‖seq, 16 B tag), `seal_into`/`open_into`/`open_in_place`, replay | 9 tests incl. GlobalAlloc zero-allocation assertion |
+| `audiosync-jitter` | fixed-capacity ring jitter buffer (256 frames, 1200 B inline slots), adaptive target + manual override, PLC markers, NACK hints, EWMA jitter estimate | 12 tests; offer/pop zero-allocation and payload borrowed zero-copy |
+| `audiosync-media` | `MediaFanOut`: encode once, seal per receiver (own secret/session/pipeline/stream/seq), send-callback failure isolation, thread-safe stats, `send_into` reuses caller buffer | 6 tests incl. 8×50 concurrency + zero-alloc steady-state |
+| `audiosync-cli` (`audiosync-rs`) | `demo`: real UDP loopback + AES-256-GCM + N receivers + synthetic clock; `bench`: seal/open (into vs Vec), jitter offer/pop, allocator counts | 5 tests |
+
+```bash
+cd rust
+cargo test --workspace --release
+cargo run --release -p audiosync-cli -- demo --frames 120 --loss 3
+cargo run --release -p audiosync-cli -- bench
+```
+
+**Local snapshot** (Windows 10 dev box, release build, counting global allocator, single run — a smoke signal, not an acceptance gate):
+
+- `seal_into`: ~258–310 ns/op at 160 B payload (~520–620 MB/s); `open_into`: ~360–380 ns/op (~420–440 MB/s); **0 allocations**.
+- `jitter offer`: ~40–70 ns/op; `jitter pop`: ~8–11 ns/op; **0 allocations** (compare the .NET prototype; this is the hot-path budget win).
+- `demo` 1 host → 3 listeners, 120 frames, 3% loss: 360 datagrams, 349 authenticated, 0 auth failures, 11 PLC frames, `result=OK`.
+- Hard gates (first-frame startup, end-to-end audio latency, RSS/CPU, binary size, large-buffer AES ≥ 1 GB/s) are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md). Startup/latency hardware measurements are **not done yet**; large-buffer AES-GCM throughput is not yet measured (the bench above is per 160 B datagram).
+
+CI: `.github/workflows/rust.yml` runs `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace --release`, `demo` and `bench` on Ubuntu and Windows.
 
 ## Quick start
 
@@ -112,9 +141,11 @@ src/AudioSync.Control/    device identity, TLS 1.3 SPKI-pinned channel, QR pairi
 src/AudioSync.Control.Tests/  control-plane tests
 tests/AudioSync.Core.Tests/   xUnit tests
 tests/AudioSync.Host.Tests/   xUnit tests + local reflection runner
+rust/                     Rust native core workspace: proto, crypto, jitter, media fan-out, CLI (`audiosync-rs`)
 android/                  Android receiver prototype (Kotlin, Gradle, MediaCodec/AudioTrack)
-docs/                     architecture, protocol, premium parity, prior art
-.github/workflows/        ci, release, codeql, android
+docs/                     architecture, protocol, performance budgets, premium parity, prior art, security
+scripts/                  startup/latency measurement scripts
+.github/workflows/        ci, rust, release, codeql, android, macos-manual
 ```
 
 ## Roadmap (short)

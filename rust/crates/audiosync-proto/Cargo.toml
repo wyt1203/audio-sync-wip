@@ -1,0 +1,10 @@
+[package]
+name = "audiosync-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AudioSync v1 media header codec, replay window, and device identity helpers"
+
+[dependencies]
+sha2 = { workspace = true }

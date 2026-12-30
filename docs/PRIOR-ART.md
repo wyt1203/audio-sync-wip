@@ -29,4 +29,5 @@ AudioSync is a clean-room design. We read the documentation/source of the projec
 - **Never copy code** from GPL-3.0/AGPL/GPL-2.0 projects (SonoBus, Snapcast, Jamulus, OwnTone, PulseAudio GPL parts, Shairport-Sync unknown files). Reading docs/architecture and writing independent code is fine.
 - AudioRelay itself is closed-source proprietary. We only study publicly observable behavior and our own analysis; no code, resources, trademarks, or private protocol copies. The product must stand on its own design and branding.
 - New dependencies must carry a permissive license compatible with MIT; Dependabot/PR review should check.
+- Rust runtime crates: `aes-gcm`, `hkdf`, `sha2` (RustCrypto, dual Apache-2.0/MIT) — permissive; keep license notices.
 - Runtime NuGet packages currently used: NAudio 3.4.0 (MIT), Concentus 2.2.3 (MIT), Makaretu.Dns.Multicast 0.27.0 (net-mdns; MIT — confirm from the package/repo LICENSE before redistribution). Test-only: xunit, Microsoft.NET.Test.Sdk, coverlet.collector.

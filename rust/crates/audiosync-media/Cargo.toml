@@ -1,0 +1,14 @@
+[package]
+name = "audiosync-media"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Zero-allocation per-target media fan-out (seal into caller buffer, isolated errors, thread-safe stats)"
+
+[lib]
+name = "audiosync_media"
+path = "src/lib.rs"
+
+[dependencies]
+audiosync-proto = { path = "../audiosync-proto" }
+audiosync-crypto = { path = "../audiosync-crypto" }

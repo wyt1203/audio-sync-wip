@@ -1,0 +1,12 @@
+[package]
+name = "audiosync-jitter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Zero-allocation adaptive jitter buffer aligned with AudioSync.Core.Net.JitterBuffer"
+
+[lib]
+name = "audiosync_jitter"
+path = "src/lib.rs"
+
+[dependencies]

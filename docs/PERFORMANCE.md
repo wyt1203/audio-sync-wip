@@ -175,3 +175,11 @@
 - 已验证（本地 release，Windows 10 开发机）：`host serve --auto-approve` + `listener connect --qr ...` 真实 TLS 1.3 配对/审批/建会话 + Opus/UDP：1 s 48 kHz/16-bit/stereo WAV 输入 → host `sentFrames=100 sentDatagrams=100 failedSends=0`；listener `authenticated=100 authFailed=0 decodedFrames=100 emitted=120 plcFrames=20`，输出 WAV 57,600 帧/1.2 s，RMS 5362（输入 5792.4），两端 exit 0。尾帧 20 帧 PLC = 10 帧排空 + 10 帧显式 flush（WIP 限制）。
 - GUI：`audiosync-gui` release 4,055,040 B（≈3.87 MiB），启动 `audiosync-rs` 子进程，`--check` 在 CI 冒烟；14 个单测（事件解析/后端查找/参数构造/QR）。未做 GUI 首帧/启动时间测量。
 - 仍未验证：WASAPI `--loopback`/`--device` 硬件采集与播放；mDNS 真实局域网发现（live 测试 `#[ignore]`）；开屏/启动/端到端延迟/RSS/CPU/大 buffer AES-GCM 等门槛仍无硬件测量数据。
+
+## 9. 受信重连、mDNS 与 Android 控制面（0.7.0-wip）
+
+- 受信重连（本地 release 实测）：首次配对审批后写入 `identity-dir/trusted.json`；同身份目录再次 `host serve` 时，同 listener 身份无需 token 自动 approved（host 无 `approval_requested`，`session_established.peerDeviceId` 为真实客户端 id），音频照常：`authenticated=100 authFailed=0`，输出 57,600 帧（1.2 s）WAV；未知设备无 token 被拒 `invalid_pairing_token`。
+- mDNS：`host serve --mdns --seconds 5` 与 `discover --timeout 1500` 在同机真实发现该主机（name/deviceId/port/addresses 匹配）；自动化测试只断言 discover 事件与退出码，不依赖发现结果。
+- LAN 模式：`host serve --lan` 实测绑定 `0.0.0.0:<port>` 并通告真实局域网 IPv4（192.168.0.108，来自 if-addrs 枚举并过滤 WARP/虚拟网卡；UDP 路由探测会误选 WARP 172.16.0.2）；listener 经该 LAN IP 连接成功：100 帧认证/0 失败，`udpTarget=192.168.0.108:<port>`，输出 1.2 s WAV。启发式选网卡可能选错，需 `--advertise-host` 覆盖；跨机器还需防火墙放行 TCP 控制端口与 UDP 音频端口。
+- Android：19 个 JVM 单测；JVM 控制客户端（JDK SunJSSE，非 Android 设备）对 Rust `host serve` 完成 TLS 1.3 握手、RequestConnection→approved→CreateSession，并用返回 secret 解密 5/5 个 Opus UDP 包。真机 TLS1.3/PKCS12 KeyManager、前台服务、通知与播放未验证。
+- 性能门槛（开屏/启动/端到端延迟/RSS/CPU/大 buffer AES）仍无硬件测量数据；以上均为功能验证，不作为性能结论。

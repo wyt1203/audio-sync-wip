@@ -10,6 +10,7 @@ use audiosync_cli::audio_cmd::{
 };
 use audiosync_cli::bench::{self, BenchConfig};
 use audiosync_cli::demo::{self, DemoConfig};
+use audiosync_cli::discover_cli;
 use audiosync_cli::session_cli;
 
 struct CountingAlloc;
@@ -69,6 +70,7 @@ fn run() -> Result<u8, String> {
             }
         }
         "listen" => run_audio_listen_command(&args[1..]).map(|_| 0),
+        "discover" => discover_cli::run_discover(&args[1..]),
         "listener" => {
             if args.get(1).map(String::as_str) == Some("connect") {
                 session_cli::run_listener_connect(&args[2..])
@@ -470,10 +472,12 @@ fn print_usage() {
     println!("      Opus 10 ms 48 kHz stereo -> MediaFanOut/AES-GCM -> UDP; --to may be repeated; --loopback requires Windows WASAPI.");
     println!("  audiosync-rs listen --port <p> (--out-wav <out.wav> | --device) [--passphrase <p>] [--seconds <s>]");
     println!("      UDP -> MediaProtector/ReplayWindow -> JitterBuffer -> Opus decode/PLC -> WAV or Windows WASAPI; default passphrase: {DEFAULT_PASSPHRASE}.");
-    println!("  audiosync-rs host serve (--wav <in.wav> | --loopback) [--control-port 29161] [--udp-port 0] [--identity-dir <dir>] [--display-name <name>] [--pairing-ttl 180] [--auto-approve] [--seconds <s>]");
-    println!("      TLS control plane: QR pairing -> approval -> session grant -> Opus/UDP audio; stdout: 'event: <JSON>' lines. Stdin without --auto-approve: 'approve [id]' / 'deny [id]' / 'quit'.");
-    println!("  audiosync-rs listener connect (--qr <uri> | --host <ip> --control-port <p> --token <t> --host-id <id>) (--out-wav <f> | --device) [--udp-port 0] [--seconds 3.0] [--identity-dir <dir>] [--display-name <name>]");
-    println!("      TLS pair/approval/session -> Opus/UDP receive -> WAV/Windows WASAPI; stdout: 'event: <JSON>' lines.");
+    println!("  audiosync-rs host serve (--wav <in.wav> | --loopback) [--control-port 29161] [--udp-port 0] [--bind <ip>] [--advertise-host <host>] [--lan] [--identity-dir <dir>] [--trusted-store <file>] [--display-name <name>] [--pairing-ttl 180] [--auto-approve] [--mdns] [--seconds <s>]");
+    println!("      TLS control plane: QR pairing -> approval -> session grant -> Opus/UDP audio; stdout: 'event: <JSON>' lines. Stdin without --auto-approve: 'approve [id]' / 'deny [id]' / 'quit'. --bind defaults 127.0.0.1; --lan binds 0.0.0.0 and advertises auto-detected LAN IPv4; --advertise-host overrides the QR host; --trusted-store defaults to <identity-dir>/trusted.json; --mdns advertises _audiosync._tcp.local. best-effort.");
+    println!("  audiosync-rs listener connect (--qr <uri> | --host <ip> --control-port <p> [--token <t>] --host-id <id>) (--out-wav <f> | --device) [--udp-port 0] [--seconds 3.0] [--identity-dir <dir>] [--display-name <name>]");
+    println!("      TLS pair/approval/session -> Opus/UDP receive -> WAV/Windows WASAPI; stdout: 'event: <JSON>' lines. Without a token (or with an expired QR), attempts trusted reconnect using the saved identity.");
+    println!("  audiosync-rs discover [--timeout 1500]");
+    println!("      Browse mDNS _audiosync._tcp.local.; stdout: 'event: host' lines + 'event: discover_finished'; human table: stderr.");
     println!("  audiosync-rs audio-selftest");
     println!("      1 s 440 Hz sine -> Opus -> AES-GCM -> real UDP loopback -> decode -> RMS/duration/WAV validation (exit 0 on PASS).");
     println!("  audiosync-rs --help");

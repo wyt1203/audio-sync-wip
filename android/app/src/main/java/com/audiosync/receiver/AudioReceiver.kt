@@ -93,8 +93,20 @@ class AudioReceiver(
     private val hostText: String,
     private val port: Int,
     private val sessionId: Long,
-    passphrase: String
+    secret: ByteArray
 ) {
+    /** Legacy passphrase-derived secret constructor (SHA-256(passphrase)); kept for manual start. */
+    constructor(hostText: String, port: Int, sessionId: Long, passphrase: String) : this(
+        hostText,
+        port,
+        sessionId,
+        Protocol.deriveSecret(passphrase)
+    )
+
+    init {
+        require(secret.size == 32) { "session secret must be 32 bytes" }
+    }
+
     data class Snapshot(
         val state: String,
         val lastError: String?,
@@ -132,7 +144,7 @@ class AudioReceiver(
     @Volatile
     private var decoderStatus: String = "initializing"
 
-    private val opener = MediaOpener(Protocol.deriveSecret(passphrase), sessionId)
+    private val opener = MediaOpener(secret, sessionId)
     private val jitter = JitterBuffer()
 
     private val datagrams = AtomicLong()

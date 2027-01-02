@@ -15,8 +15,10 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.util.ArrayDeque
+import java.util.Base64
 import java.util.Locale
 
 class MainActivity : Activity() {
@@ -30,9 +32,21 @@ class MainActivity : Activity() {
     private lateinit var buttonDiscover: Button
     private lateinit var textDiscovery: TextView
     private lateinit var discoveryList: LinearLayout
+    private lateinit var pairingUriEdit: EditText
+    private lateinit var pairButton: Button
+    private lateinit var pairingStatusText: TextView
 
     private var pendingStart: Intent? = null
     private val handler = Handler(Looper.getMainLooper())
+
+    // Control-plane pairing state. The TLS/approval/session flow runs on a background thread;
+    // UI updates are posted to the main thread via postPairingUi().
+    @Volatile
+    private var pairingInProgress = false
+    @Volatile
+    private var pairingCancelled = false
+    @Volatile
+    private var currentControlClient: ControlTlsClient? = null
 
     // NsdManager discovery state (all mutated on the main thread).
     private var nsdManager: NsdManager? = null
@@ -116,6 +130,9 @@ class MainActivity : Activity() {
         buttonDiscover = findViewById<Button>(R.id.buttonDiscover)
         textDiscovery = findViewById<TextView>(R.id.textDiscovery)
         discoveryList = findViewById<LinearLayout>(R.id.discoveryList)
+        pairingUriEdit = findViewById<EditText>(R.id.editPairingUri)
+        pairButton = findViewById<Button>(R.id.buttonPairConnect)
+        pairingStatusText = findViewById<TextView>(R.id.textPairingStatus)
 
         portEdit.setText("29162")
         sessionEdit.setText("4153594E")
@@ -126,6 +143,7 @@ class MainActivity : Activity() {
         startButton.setOnClickListener { startReceiver() }
         stopButton.setOnClickListener { stopReceiver() }
         buttonDiscover.setOnClickListener { toggleDiscovery() }
+        pairButton.setOnClickListener { startPairing() }
         nsdManager = getSystemService(Context.NSD_SERVICE) as? NsdManager
         updateDiscoveryUi()
         updateStatus()
@@ -145,6 +163,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (discovering) stopDiscovery()
+        cancelPairingIfNeeded()
         handler.removeCallbacks(pollRunnable)
         super.onDestroy()
     }
@@ -174,6 +193,11 @@ class MainActivity : Activity() {
             .putExtra(ReceiverService.EXTRA_SESSION_ID, sessionId)
             .putExtra(ReceiverService.EXTRA_PASSPHRASE, passphrase)
 
+        requestStartReceiverService(intent)
+    }
+
+    /** Starts ReceiverService, first asking for POST_NOTIFICATIONS on API 33+ when needed. */
+    private fun requestStartReceiverService(intent: Intent) {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -208,6 +232,9 @@ class MainActivity : Activity() {
     }
 
     private fun stopReceiver() {
+        if (cancelPairingIfNeeded()) {
+            pairingStatusText.text = "已取消配对"
+        }
         try {
             stopService(Intent(this, ReceiverService::class.java))
             statusText.text = "正在停止接收服务…"
@@ -216,10 +243,19 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun cancelPairingIfNeeded(): Boolean {
+        if (!pairingInProgress) return false
+        pairingCancelled = true
+        try {
+            currentControlClient?.close()
+        } catch (ignored: Exception) {
+        }
+        return true
+    }
+
     private fun updateStatus() {
         val st = ReceiverService.state
-        startButton.isEnabled = !st.running
-        stopButton.isEnabled = st.running
+        updateControlUi()
         val snap = st.snapshot
         statusText.text = when {
             snap != null -> {
@@ -233,8 +269,16 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateControlUi() {
+        val running = ReceiverService.state.running
+        pairButton.isEnabled = !pairingInProgress
+        startButton.isEnabled = !running && !pairingInProgress
+        stopButton.isEnabled = running || pairingInProgress
+    }
+
     private fun defaultIdleText(): String =
-        "空闲。点击 Start 启动前台服务并监听 UDP；通知栏可查看状态并 Stop。\n" +
+        "空闲。粘贴主机 QR 的 Pairing URI 后点击 Pair & connect（TLS 1.3 配对/审批/会话）；" +
+            "或点击 Start 走旧的手动 UDP + passphrase 路径。通知栏可查看状态并 Stop。\n" +
             "协议: 20B header / AES-256-GCM / Opus 48k stereo 16bit\n" +
             "默认: port 29162, sessionId 0x4153594E, passphrase audiosync-demo-passphrase\n" +
             "Host 留空或 0.0.0.0 表示接受任意来源；也可用 Discover 发现 _audiosync._tcp 主机。" +
@@ -274,6 +318,158 @@ class MainActivity : Activity() {
             return null
         }
         return value.takeIf { it in 0L..0xFFFFFFFFL }
+    }
+
+    // ---------- Control-plane pairing (TLS 1.3 + SPKI pin) ----------
+
+    private fun startPairing() {
+        if (pairingInProgress) return
+        val uriText = pairingUriEdit.text.toString().trim()
+        if (uriText.isEmpty()) {
+            pairingStatusText.text = "请粘贴主机 QR 中的 Pairing URI"
+            return
+        }
+        val pairing = try {
+            PairingUri.parse(uriText)
+        } catch (e: ControlException) {
+            pairingStatusText.text = "Pairing URI 无效：" + formatPairingError(e)
+            return
+        }
+        val expired = pairing.isExpired()
+        val token = if (expired) null else pairing.token
+        pairingInProgress = true
+        pairingCancelled = false
+        updateControlUi()
+        pairingStatusText.text = if (expired) {
+            "Pairing URI 已过期（exp=" + pairing.expiresAtUnix + "），尝试无 token 受信重连…"
+        } else {
+            "正在连接 " + pairing.host + ":" + pairing.port + "（TLS 1.3 + SPKI pin）…"
+        }
+        val thread = Thread({ runPairing(pairing, token) }, "audiosync-pair")
+        thread.start()
+    }
+
+    private fun runPairing(pairing: PairingUri, token: String?) {
+        var client: ControlTlsClient? = null
+        try {
+            if (pairingCancelled) return
+            val identity = DeviceIdentity.loadOrCreate(filesDir)
+            if (pairingCancelled) return
+            val udpPort = allocateUdpPort()
+            if (pairingCancelled) return
+            val created = ControlTlsClient(pairing.host, pairing.port, pairing.hostId, identity)
+            client = created
+            currentControlClient = created
+            if (pairingCancelled) return
+            postPairingUi { pairingStatusText.text = "正在建立 TLS 1.3 控制连接（SPKI pin）…" }
+            created.connect()
+            if (pairingCancelled) return
+            postPairingUi { pairingStatusText.text = "TLS 1.3 已连接，发送 RequestConnection…" }
+            val approval = created.requestConnection(pairingDisplayName(), token)
+            if (pairingCancelled) return
+            val approvalMessage = "Waiting for host approval… 等待主机审批（approvalId=" + approval.approvalId + "）"
+            postPairingUi { pairingStatusText.text = approvalMessage }
+            var lastStatus: String? = null
+            val outcome = created.watchApproval(approval.approvalId) { event ->
+                if (event.status != lastStatus) {
+                    lastStatus = event.status
+                    val messageText = when (event.status) {
+                        "pending" -> "Waiting for host approval… 等待主机审批…"
+                        "approved" -> "主机已批准，正在创建会话…"
+                        "denied" -> "主机已拒绝配对请求"
+                        "expired" -> "审批请求已过期"
+                        else -> "审批状态：" + event.status
+                    }
+                    postPairingUi { pairingStatusText.text = messageText }
+                }
+            }
+            if (pairingCancelled) return
+            when (outcome.status) {
+                "approved" -> {
+                    // proceed to CreateSession
+                }
+                "denied" -> throw ControlException("approval_denied", "主机拒绝了配对请求")
+                "expired" -> throw ControlException("approval_expired", "审批请求已过期")
+                else -> throw ControlException("approval_" + outcome.status, "审批未通过：" + outcome.status)
+            }
+            postPairingUi { pairingStatusText.text = "已批准，发送 CreateSession（UDP 端口 " + udpPort + "）…" }
+            val grant = created.createSession(approval.approvalId, udpPort)
+            if (pairingCancelled) return
+            val secretB64 = Base64.getEncoder().encodeToString(grant.sessionSecret)
+            val intent = Intent(this, ReceiverService::class.java)
+                .setAction(ReceiverService.ACTION_START)
+                .putExtra(ReceiverService.EXTRA_HOST, pairing.host)
+                .putExtra(ReceiverService.EXTRA_PORT, udpPort)
+                .putExtra(ReceiverService.EXTRA_SESSION_ID, grant.sessionId)
+                .putExtra(ReceiverService.EXTRA_SESSION_SECRET_B64, secretB64)
+            val successText = String.format(
+                Locale.US,
+                "会话已建立：sessionId=0x%08X，UDP 端口 %d，host %s。正在启动接收服务…",
+                grant.sessionId,
+                udpPort,
+                pairing.host
+            )
+            postPairingUi {
+                if (pairingCancelled) return@postPairingUi
+                pairingStatusText.text = successText
+                requestStartReceiverService(intent)
+            }
+        } catch (e: Exception) {
+            if (!pairingCancelled) {
+                val errorText = "Pair & connect 失败：" + formatPairingError(e)
+                postPairingUi { pairingStatusText.text = errorText }
+            } else {
+                postPairingUi { pairingStatusText.text = "配对已取消" }
+            }
+        } finally {
+            try {
+                client?.close()
+            } catch (ignored: Exception) {
+            }
+            if (currentControlClient === client) currentControlClient = null
+            postPairingUi {
+                pairingInProgress = false
+                pairingCancelled = false
+                updateControlUi()
+            }
+        }
+    }
+
+    private fun postPairingUi(action: () -> Unit) {
+        handler.post {
+            if (!isFinishing && !isDestroyed) action()
+        }
+    }
+
+    private fun allocateUdpPort(): Int {
+        var socket: DatagramSocket? = null
+        try {
+            socket = DatagramSocket(0)
+            return socket.localPort
+        } catch (e: Exception) {
+            throw ControlException("udp_port_unavailable", "无法分配本机 UDP 端口：" + (e.message ?: e.javaClass.simpleName), e)
+        } finally {
+            try {
+                socket?.close()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    private fun pairingDisplayName(): String {
+        val model = (Build.MODEL ?: "").trim()
+        val raw = if (model.isEmpty()) "Android" else "Android " + model
+        val clean = raw.filter { !it.isISOControl() }.trim()
+        if (clean.isEmpty()) return "Android"
+        if (clean.codePointCount(0, clean.length) <= 128) return clean
+        val end = clean.offsetByCodePoints(0, 128)
+        val cut = clean.substring(0, end).trim()
+        return if (cut.isEmpty()) "Android" else cut
+    }
+
+    private fun formatPairingError(e: Exception): String = when (e) {
+        is ControlException -> e.code + ": " + (e.message ?: "control error")
+        else -> e.message ?: e.javaClass.simpleName
     }
 
     // ---------- NsdManager discovery (_audiosync._tcp) ----------

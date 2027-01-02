@@ -8,8 +8,9 @@ use eframe::egui::{self, Color32, RichText};
 use crate::backend::{self, BackendMsg, BackendProcess, DEFAULT_CONTROL_PORT};
 use crate::events::{
     self, ApprovalDecidedInfo, ApprovalPendingInfo, ApprovalRequestedInfo, ApprovedInfo,
-    ConnectingInfo, ErrorInfo, Event, FinishedHost, FinishedListener, HostSessionEstablished,
-    HostStreamStats, ListenerSessionEstablished, ListenerStreamStats, ListeningInfo,
+    ConnectingInfo, DiscoveredHostInfo, ErrorInfo, Event, FinishedHost, FinishedListener,
+    HostSessionEstablished, HostStreamStats, ListenerSessionEstablished, ListenerStreamStats,
+    ListeningInfo,
 };
 use crate::qr::{qr_matrix, QrMatrix};
 
@@ -121,6 +122,8 @@ struct HostState {
     control_port: String,
     identity_dir: String,
     display_name: String,
+    mdns: bool,
+    lan: bool,
     process: Option<BackendProcess>,
     listening: Option<ListeningInfo>,
     qr: Option<QrMatrix>,
@@ -143,6 +146,8 @@ impl HostState {
             control_port: DEFAULT_CONTROL_PORT.to_string(),
             identity_dir: String::new(),
             display_name: "AudioSync Host".to_string(),
+            mdns: false,
+            lan: false,
             process: None,
             listening: None,
             qr: None,
@@ -201,6 +206,8 @@ impl HostState {
             &self.control_port,
             &self.identity_dir,
             &self.display_name,
+            self.mdns,
+            self.lan,
         ) {
             Ok(args) => args,
             Err(err) => {
@@ -437,7 +444,7 @@ impl HostState {
                     ui.label("Identity directory (optional)");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.identity_dir)
-                            .hint_text("default: ephemeral identity")
+                            .hint_text("persists identity + trusted devices (trusted.json)")
                             .desired_width(420.0),
                     );
                     ui.end_row();
@@ -445,6 +452,16 @@ impl HostState {
                     ui.add(egui::TextEdit::singleline(&mut self.display_name).desired_width(420.0));
                     ui.end_row();
                 });
+            ui.checkbox(&mut self.mdns, "Advertise via mDNS (_audiosync._tcp)");
+            ui.checkbox(
+                &mut self.lan,
+                "LAN mode: bind 0.0.0.0 and advertise this machine's LAN IPv4 (for phones on the network)",
+            );
+            ui.label(
+                RichText::new("With an identity directory, approved devices are saved and reconnect without a new pairing code or approval.")
+                    .size(11.0)
+                    .color(MUTED_COLOR),
+            );
 
             let running = self.running();
             let backend_available = backend.is_some();
@@ -626,6 +643,8 @@ struct ConnectState {
     seconds: String,
     identity_dir: String,
     display_name: String,
+    discovered: Vec<DiscoveredHostInfo>,
+    discover_process: Option<BackendProcess>,
     process: Option<BackendProcess>,
     connecting: Option<ConnectingInfo>,
     approval_pending: Option<ApprovalPendingInfo>,
@@ -652,6 +671,8 @@ impl ConnectState {
             seconds: "3".to_string(),
             identity_dir: String::new(),
             display_name: "AudioSync Listener".to_string(),
+            discovered: Vec::new(),
+            discover_process: None,
             process: None,
             connecting: None,
             approval_pending: None,
@@ -735,6 +756,111 @@ impl ConnectState {
             process.stop();
             self.exit_text = Some("stopped by user".to_string());
             self.push_log("stopped listener backend by user".to_string());
+        }
+    }
+
+    fn discover(&mut self, backend: Option<&std::path::Path>, ctx: &egui::Context) {
+        if self.discover_process.is_some() {
+            return;
+        }
+        let Some(backend) = backend else {
+            self.error = Some(
+                "audiosync-rs backend not found; pass --backend <path> or set AUDIOSYNC_RS"
+                    .to_string(),
+            );
+            return;
+        };
+        let args = backend::build_discover_args(1500);
+        match BackendProcess::spawn(backend, &args, ctx) {
+            Ok(process) => {
+                self.error = None;
+                self.push_log(format!("$ {} {}", backend.display(), args.join(" ")));
+                self.discover_process = Some(process);
+            }
+            Err(err) => self.error = Some(err),
+        }
+    }
+
+    fn stop_discover(&mut self) {
+        if let Some(mut process) = self.discover_process.take() {
+            process.stop();
+            self.push_log("stopped discovery".to_string());
+        }
+    }
+
+    fn handle_discover_stdout(&mut self, line: &str) {
+        if let Some(event) = events::parse_event_line(line) {
+            match event.name.as_str() {
+                "host" => match event.typed::<DiscoveredHostInfo>() {
+                    Ok(info) => {
+                        if !self
+                            .discovered
+                            .iter()
+                            .any(|h| h.device_id == info.device_id && h.port == info.port)
+                        {
+                            self.push_log(format!(
+                                "discovered {} at {}:{}",
+                                if info.display_name.is_empty() {
+                                    &info.name
+                                } else {
+                                    &info.display_name
+                                },
+                                info.host,
+                                info.port
+                            ));
+                            self.discovered.push(info);
+                        }
+                    }
+                    Err(err) => self.push_log(format!("discover host parse error: {err}")),
+                },
+                "discover_finished" => {
+                    let count = event.u64_field("count").unwrap_or(0);
+                    self.push_log(format!("discover finished: {count} host(s)"));
+                }
+                "error" => {
+                    if let Ok(err) = event.typed::<ErrorInfo>() {
+                        self.error = Some(format!("discover: {}", err.message));
+                    }
+                }
+                _ => {}
+            }
+        } else if !line.trim().is_empty() {
+            self.push_log(format!("discover stdout: {line}"));
+        }
+    }
+
+    fn poll_discover(&mut self, ctx: &egui::Context) {
+        let Some(mut process) = self.discover_process.take() else {
+            return;
+        };
+        for message in process.drain() {
+            match message {
+                BackendMsg::Stdout(line) => self.handle_discover_stdout(&line),
+                BackendMsg::Stderr(line) => {
+                    if !line.trim().is_empty() {
+                        self.push_log(format!("discover stderr: {line}"));
+                    }
+                }
+            }
+        }
+        match process.try_wait() {
+            Ok(Some(status)) => {
+                for message in process.drain() {
+                    match message {
+                        BackendMsg::Stdout(line) => self.handle_discover_stdout(&line),
+                        BackendMsg::Stderr(line) => {
+                            if !line.trim().is_empty() {
+                                self.push_log(format!("discover stderr: {line}"));
+                            }
+                        }
+                    }
+                }
+                self.push_log(format!("discover backend exited: {}", status_text(status)));
+            }
+            _ => self.discover_process = Some(process),
+        }
+        if self.discover_process.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 
@@ -842,6 +968,7 @@ impl ConnectState {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_discover(ctx);
         let Some(mut process) = self.process.take() else {
             return;
         };
@@ -874,7 +1001,7 @@ impl ConnectState {
         ui.heading("Connect");
         ui.label(
             RichText::new(
-                "Connect to a host via a pairing QR URI, or enter host + token + host id manually. Output goes to a WAV file or (Windows) an audio device.",
+                "Connect to a host via a pairing QR URI, discover it on the LAN, or enter host + host id manually (token optional for trusted devices). Output goes to a WAV file or (Windows) an audio device.",
             )
             .color(MUTED_COLOR),
         );
@@ -895,6 +1022,61 @@ impl ConnectState {
                     .color(MUTED_COLOR),
             );
             ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        backend.is_some() && self.discover_process.is_none(),
+                        egui::Button::new("Discover hosts (mDNS)"),
+                    )
+                    .clicked()
+                {
+                    self.discover(backend, ui.ctx());
+                }
+                if self.discover_process.is_some() {
+                    if ui.button("Stop discovery").clicked() {
+                        self.stop_discover();
+                    }
+                    ui.spinner();
+                    ui.label(RichText::new("searching _audiosync._tcp ...").color(MUTED_COLOR));
+                }
+            });
+            if !self.discovered.is_empty() {
+                ui.label(
+                    RichText::new("Discovered hosts (click to fill host / control port / host id):")
+                        .size(11.0)
+                        .color(MUTED_COLOR),
+                );
+                let mut chosen: Option<DiscoveredHostInfo> = None;
+                for info in &self.discovered {
+                    let label = format!(
+                        "{} — {}:{} (id {}…)",
+                        if info.display_name.is_empty() {
+                            &info.name
+                        } else {
+                            &info.display_name
+                        },
+                        info.host,
+                        info.port,
+                        &info.device_id[..info.device_id.len().min(12)]
+                    );
+                    if ui.button(label).clicked() {
+                        chosen = Some(info.clone());
+                    }
+                }
+                if let Some(info) = chosen {
+                    self.host = info.host.clone();
+                    self.control_port = info.port.to_string();
+                    self.host_id = info.device_id.clone();
+                    self.qr_uri.clear();
+                    self.token.clear();
+                    self.error = None;
+                    self.push_log(format!("selected discovered host {}:{}", info.host, info.port));
+                }
+                if ui.button("Clear discovered").clicked() {
+                    self.discovered.clear();
+                }
+            }
+            ui.separator();
             egui::Grid::new("connect_config_grid")
                 .num_columns(2)
                 .spacing(egui::vec2(12.0, 8.0))
@@ -913,7 +1095,9 @@ impl ConnectState {
                     ui.end_row();
                     ui.label("Token");
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.token).desired_width(420.0),
+                        egui::TextEdit::singleline(&mut self.token)
+                            .hint_text("optional for trusted devices (leave empty with a saved identity dir)")
+                            .desired_width(420.0),
                     );
                     ui.end_row();
                     ui.label("Host id");
@@ -945,7 +1129,7 @@ impl ConnectState {
                     ui.label("Identity directory (optional)");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.identity_dir)
-                            .hint_text("default: ephemeral identity")
+                            .hint_text("persists identity; enables trusted reconnect")
                             .desired_width(420.0),
                     );
                     ui.end_row();

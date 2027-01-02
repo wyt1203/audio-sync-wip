@@ -34,4 +34,7 @@ android {
 
 dependencies {
     implementation(kotlin("stdlib"))
+    // Pure-JVM unit tests: real org.json implementation instead of android.jar stubs.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

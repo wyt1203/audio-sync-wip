@@ -232,6 +232,8 @@ pub fn build_host_args(
     control_port: &str,
     identity_dir: &str,
     display_name: &str,
+    mdns: bool,
+    lan: bool,
 ) -> Result<Vec<String>, String> {
     let port = parse_port(control_port)?;
     let mut args = vec!["host".to_string(), "serve".to_string()];
@@ -255,7 +257,22 @@ pub fn build_host_args(
         args.push("--display-name".to_string());
         args.push(display_name.trim().to_string());
     }
+    if mdns {
+        args.push("--mdns".to_string());
+    }
+    if lan {
+        args.push("--lan".to_string());
+    }
     Ok(args)
+}
+
+/// Arguments for `audiosync-rs discover --timeout <ms>`.
+pub fn build_discover_args(timeout_ms: u32) -> Vec<String> {
+    vec![
+        "discover".to_string(),
+        "--timeout".to_string(),
+        timeout_ms.max(1).to_string(),
+    ]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -280,9 +297,9 @@ pub fn build_connect_args(
         let host = host.trim();
         let token = token.trim();
         let host_id = host_id.trim();
-        if host.is_empty() || token.is_empty() || host_id.is_empty() {
+        if host.is_empty() || host_id.is_empty() {
             return Err(
-                "either a QR URI or host + control port + token + host id are required".to_string(),
+                "either a QR URI or host + control port + host id are required (token is optional for trusted reconnect)".to_string(),
             );
         }
         let port = parse_port(control_port)?;
@@ -290,8 +307,10 @@ pub fn build_connect_args(
         args.push(host.to_string());
         args.push("--control-port".to_string());
         args.push(port.to_string());
-        args.push("--token".to_string());
-        args.push(token.to_string());
+        if !token.is_empty() {
+            args.push("--token".to_string());
+            args.push(token.to_string());
+        }
         args.push("--host-id".to_string());
         args.push(host_id.to_string());
     }
@@ -459,7 +478,7 @@ mod tests {
 
     #[test]
     fn host_args_follow_cli_contract() {
-        let args = build_host_args(true, "", "29161", "", "AudioSync Host").unwrap();
+        let args = build_host_args(true, "", "29161", "", "AudioSync Host", false, false).unwrap();
         assert_eq!(
             args,
             vec![
@@ -472,7 +491,7 @@ mod tests {
                 "AudioSync Host"
             ]
         );
-        let args = build_host_args(false, "in.wav", "0", "identity", "").unwrap();
+        let args = build_host_args(false, "in.wav", "0", "identity", "", true, true).unwrap();
         assert_eq!(
             args,
             vec![
@@ -483,12 +502,18 @@ mod tests {
                 "--control-port",
                 "0",
                 "--identity-dir",
-                "identity"
+                "identity",
+                "--mdns",
+                "--lan"
             ]
         );
-        assert!(build_host_args(false, "  ", "29161", "", "").is_err());
-        assert!(build_host_args(true, "", "70000", "", "").is_err());
-        assert!(build_host_args(true, "", "abc", "", "").is_err());
+        assert!(build_host_args(false, "  ", "29161", "", "", false, false).is_err());
+        assert!(build_host_args(true, "", "70000", "", "", false, false).is_err());
+        assert!(build_host_args(true, "", "abc", "", "", false, false).is_err());
+        assert_eq!(
+            build_discover_args(1500),
+            vec!["discover", "--timeout", "1500"]
+        );
     }
 
     #[test]
@@ -557,7 +582,13 @@ mod tests {
         );
 
         assert!(
-            build_connect_args("", "127.0.0.1", "29161", "", "h", true, "", "3", "", "").is_err()
+            build_connect_args("", "127.0.0.1", "29161", "", "h", true, "", "3", "", "").is_ok()
+        );
+        let trusted =
+            build_connect_args("", "127.0.0.1", "29161", "", "h", true, "", "3", "", "").unwrap();
+        assert!(!trusted.iter().any(|a| a == "--token"));
+        assert!(
+            build_connect_args("", "127.0.0.1", "29161", "", "", true, "", "3", "", "").is_err()
         );
         assert!(
             build_connect_args("", "127.0.0.1", "29161", "t", "h", false, "", "3", "", "").is_err()

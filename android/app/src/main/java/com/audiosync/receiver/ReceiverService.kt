@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import java.util.Base64
 
 /**
  * Foreground service that owns the UDP/Opus/AudioTrack receiver. It keeps the audio path alive and
@@ -73,22 +74,53 @@ class ReceiverService : Service() {
         val port = startIntent.getIntExtra(EXTRA_PORT, Protocol.DEFAULT_PORT)
         val sessionId = startIntent.getLongExtra(EXTRA_SESSION_ID, Protocol.DEFAULT_SESSION_ID)
         val passphrase = startIntent.getStringExtra(EXTRA_PASSPHRASE) ?: ""
-        if (port !in 1..65535 || passphrase.isEmpty()) {
-            state = ServiceState(false, null, "启动失败：端口或 passphrase 无效")
+        val sessionSecretB64 = startIntent.getStringExtra(EXTRA_SESSION_SECRET_B64)
+        if (port !in 1..65535 || (passphrase.isEmpty() && sessionSecretB64 == null)) {
+            state = ServiceState(false, null, "启动失败：端口或凭据无效")
             removeForeground()
             stopSelf()
             return START_NOT_STICKY
         }
-        startReceiver(host, port, sessionId, passphrase)
+        try {
+            if (sessionSecretB64 != null) {
+                // Control-plane session: 32-byte sessionSecret from CreateSessionResult (standard base64).
+                val secret = try {
+                    Base64.getDecoder().decode(sessionSecretB64)
+                } catch (e: IllegalArgumentException) {
+                    null
+                }
+                if (secret == null || secret.size != 32) {
+                    state = ServiceState(false, null, "启动失败：会话密钥无效（需要 32 字节标准 Base64）")
+                    removeForeground()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                startReceiverWithSecret(host, port, sessionId, secret)
+            } else {
+                startReceiver(host, port, sessionId, passphrase)
+            }
+        } catch (e: Exception) {
+            state = ServiceState(false, null, "启动失败：" + (e.message ?: e.javaClass.simpleName))
+            removeForeground()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_NOT_STICKY
     }
 
     private fun startReceiver(host: String, port: Int, sessionId: Long, passphrase: String) {
+        startReceiverInternal(AudioReceiver(host, port, sessionId, passphrase), port)
+    }
+
+    private fun startReceiverWithSecret(host: String, port: Int, sessionId: Long, secret: ByteArray) {
+        startReceiverInternal(AudioReceiver(host, port, sessionId, secret), port)
+    }
+
+    private fun startReceiverInternal(r: AudioReceiver, port: Int) {
         // Starting a new session replaces the previous one.
         stopReceiverOnly()
         state = ServiceState(true, null, "正在启动 UDP " + port + "…")
         acquireWakeLock()
-        val r = AudioReceiver(host, port, sessionId, passphrase)
         receiver = r
         r.start()
         handler.removeCallbacks(ticker)
@@ -253,6 +285,7 @@ class ReceiverService : Service() {
         const val EXTRA_PORT = "port"
         const val EXTRA_SESSION_ID = "sessionId"
         const val EXTRA_PASSPHRASE = "passphrase"
+        const val EXTRA_SESSION_SECRET_B64 = "sessionSecretB64"
         private const val CHANNEL_ID = "audiosync_receiver"
         private const val NOTIFICATION_ID = 1001
 

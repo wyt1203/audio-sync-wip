@@ -3,6 +3,7 @@ use crate::error::ControlError;
 use crate::frame::{read_frame, write_frame, ControlMessage, ControlMessageType};
 use crate::identity::DeviceCredentials;
 use crate::pairing::PairingOffer;
+use crate::store::TrustedDeviceStore;
 use crate::tls::{accept, connect, peer_device_id, PeerPolicy};
 use base64::Engine;
 use rand::RngCore;
@@ -16,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionGrant {
     pub approval_id: String,
+    pub peer_device_id: String,
     pub session_id: u32,
     pub session_secret: Vec<u8>,
     pub codec: String,
@@ -49,6 +51,8 @@ pub struct ControlServer {
     approval_owner: Mutex<HashMap<String, String>>,
     approval_expiry: Mutex<HashMap<String, i64>>,
     pairing_offer: Mutex<Option<PairingOffer>>,
+    trusted_store: Mutex<Option<TrustedDeviceStore>>,
+    last_store_error: Mutex<Option<String>>,
     sessions: Mutex<HashMap<u32, SessionGrant>>,
 }
 
@@ -72,6 +76,8 @@ impl ControlServer {
             approval_owner: Mutex::new(HashMap::new()),
             approval_expiry: Mutex::new(HashMap::new()),
             pairing_offer: Mutex::new(None),
+            trusted_store: Mutex::new(None),
+            last_store_error: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
         })
     }
@@ -89,6 +95,39 @@ impl ControlServer {
         *slot = offer;
     }
 
+    /// Enables (Some) or disables (None) the trusted-device store used for automatic reconnect.
+    pub fn set_trusted_store(&self, store: Option<TrustedDeviceStore>) {
+        let mut slot = match self.trusted_store.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = store;
+        let mut error = match self.last_store_error.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *error = None;
+    }
+
+    /// Last trusted-store write failure (does not fail approvals/sessions).
+    pub fn last_store_error(&self) -> Option<String> {
+        match self.last_store_error.lock() {
+            Ok(slot) => slot.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// True when the configured trusted store contains this deviceId.
+    pub fn is_trusted(&self, device_id: &str) -> bool {
+        let slot = match self.trusted_store.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        slot.as_ref()
+            .map(|store| store.is_approved(device_id))
+            .unwrap_or(false)
+    }
+
     /// Snapshot of currently pending approval requests.
     pub fn pending_approvals(&self) -> Vec<ApprovalRequest> {
         match self.gate.lock() {
@@ -103,11 +142,32 @@ impl ControlServer {
         approval_id: &str,
         features: Option<ConnectionFeatures>,
     ) -> Result<bool, ControlError> {
-        let mut gate = self
-            .gate
-            .lock()
-            .map_err(|_| ControlError::Protocol("approval gate lock poisoned".to_string()))?;
-        gate.approve(approval_id, unix_now(), features)
+        let now = unix_now();
+        let (approved, request) = {
+            let mut gate = self
+                .gate
+                .lock()
+                .map_err(|_| ControlError::Protocol("approval gate lock poisoned".to_string()))?;
+            let request = gate
+                .pending()
+                .into_iter()
+                .find(|pending| pending.id == approval_id);
+            let approved = gate.approve(approval_id, now, features)?;
+            (approved, request)
+        };
+        if approved {
+            if let Some(request) = request {
+                let granted =
+                    features.unwrap_or(request.requested_features) & request.requested_features;
+                self.persist_trusted_approval(
+                    &request.device_id,
+                    &request.display_name,
+                    granted,
+                    now,
+                );
+            }
+        }
+        Ok(approved)
     }
 
     pub fn deny(&self, approval_id: &str) -> bool {
@@ -201,30 +261,54 @@ impl ControlServer {
                     );
                 }
                 let now = unix_now();
-                {
-                    let mut slot = self.pairing_offer.lock().map_err(|_| {
-                        ControlError::Protocol("pairing offer lock poisoned".to_string())
-                    })?;
-                    if let Some(offer) = slot.as_mut() {
-                        let token = message.pairing_token.as_deref();
-                        let valid = token
-                            .map(|token| offer.try_redeem_token(token, now))
-                            .unwrap_or(false);
-                        if !valid {
-                            return send_error(
-                                stream,
-                                request_id,
-                                "invalid_pairing_token",
-                                "A valid, unused pairing token is required.",
-                            );
+                let trusted = self.trusted_features(peer_id);
+                let (request, auto_approved) = if let Some(stored_features) = trusted {
+                    let granted = requested & stored_features;
+                    if !granted.contains(ConnectionFeatures::CAN_RECEIVE_AUDIO) {
+                        return send_error(
+                            stream,
+                            request_id,
+                            "feature_not_granted",
+                            "Stored trusted features do not allow receiving audio.",
+                        );
+                    }
+                    let request = {
+                        let mut gate = self.gate.lock().map_err(|_| {
+                            ControlError::Protocol("approval gate lock poisoned".to_string())
+                        })?;
+                        let request = gate.request(peer_id, &display_name, now, requested)?;
+                        let _approved = gate.approve(&request.id, now, Some(granted))?;
+                        request
+                    };
+                    self.update_trusted_reconnect(peer_id, &display_name, now);
+                    (request, true)
+                } else {
+                    {
+                        let mut slot = self.pairing_offer.lock().map_err(|_| {
+                            ControlError::Protocol("pairing offer lock poisoned".to_string())
+                        })?;
+                        if let Some(offer) = slot.as_mut() {
+                            let token = message.pairing_token.as_deref();
+                            let valid = token
+                                .map(|token| offer.try_redeem_token(token, now))
+                                .unwrap_or(false);
+                            if !valid {
+                                return send_error(
+                                    stream,
+                                    request_id,
+                                    "invalid_pairing_token",
+                                    "A valid, unused pairing token is required.",
+                                );
+                            }
                         }
                     }
-                }
-                let request = {
-                    let mut gate = self.gate.lock().map_err(|_| {
-                        ControlError::Protocol("approval gate lock poisoned".to_string())
-                    })?;
-                    gate.request(peer_id, &display_name, now, requested)?
+                    let request = {
+                        let mut gate = self.gate.lock().map_err(|_| {
+                            ControlError::Protocol("approval gate lock poisoned".to_string())
+                        })?;
+                        gate.request(peer_id, &display_name, now, requested)?
+                    };
+                    (request, false)
                 };
                 {
                     let mut owners = self.approval_owner.lock().map_err(|_| {
@@ -242,7 +326,11 @@ impl ControlServer {
                 response.device_id = Some(peer_id.to_string());
                 response.display_name = Some(request.display_name.clone());
                 response.requested_features = Some(request.requested_features);
-                response.status = Some("pending".to_string());
+                response.status = Some(if auto_approved {
+                    "approved".to_string()
+                } else {
+                    "pending".to_string()
+                });
                 response.expires_at_unix = Some(request.expires_at);
                 write_frame(stream, &response)
             }
@@ -404,6 +492,7 @@ impl ControlServer {
                 }
                 let grant = SessionGrant {
                     approval_id: approval_id.clone(),
+                    peer_device_id: peer_id.to_string(),
                     session_id,
                     session_secret: secret.clone(),
                     codec: "Opus".to_string(),
@@ -415,6 +504,7 @@ impl ControlServer {
                 };
                 sessions.insert(session_id, grant.clone());
                 drop(sessions);
+                self.touch_trusted_last_seen(peer_id, unix_now());
                 let mut response = ControlMessage::new(ControlMessageType::CreateSessionResult);
                 response.request_id = Some(request_id);
                 response.approval_id = Some(approval_id);
@@ -441,6 +531,101 @@ impl ControlServer {
                 "unexpected_message",
                 "This message type is not accepted by the server.",
             ),
+        }
+    }
+
+    fn trusted_features(&self, device_id: &str) -> Option<ConnectionFeatures> {
+        let slot = match self.trusted_store.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        slot.as_ref()
+            .and_then(|store| store.find(device_id))
+            .map(|device| device.features)
+    }
+
+    fn record_store_error(&self, message: String) {
+        let mut slot = match self.last_store_error.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = Some(message);
+    }
+
+    fn persist_trusted_approval(
+        &self,
+        device_id: &str,
+        display_name: &str,
+        features: ConnectionFeatures,
+        now: i64,
+    ) {
+        let result: Result<(), ControlError> = {
+            let mut slot = match self.trusted_store.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            match slot.as_mut() {
+                None => Ok(()),
+                Some(store) => store
+                    .add(device_id, display_name, features, now)
+                    .and_then(|_| store.update(device_id, Some(display_name), None, Some(now)))
+                    .map(|_| ()),
+            }
+        };
+        if let Err(err) = result {
+            self.record_store_error(format!(
+                "failed to persist trusted device {device_id}: {err}"
+            ));
+        }
+    }
+
+    fn update_trusted_reconnect(&self, device_id: &str, display_name: &str, now: i64) {
+        let result: Result<(), ControlError> = {
+            let mut slot = match self.trusted_store.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            match slot.as_mut() {
+                None => Ok(()),
+                Some(store) => {
+                    if store.find(device_id).is_some() {
+                        store
+                            .update(device_id, Some(display_name), None, Some(now))
+                            .map(|_| ())
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+        };
+        if let Err(err) = result {
+            self.record_store_error(format!(
+                "failed to update trusted device {device_id}: {err}"
+            ));
+        }
+    }
+
+    fn touch_trusted_last_seen(&self, device_id: &str, now: i64) {
+        let result: Result<(), ControlError> = {
+            let mut slot = match self.trusted_store.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            match slot.as_mut() {
+                None => Ok(()),
+                Some(store) => {
+                    if store.find(device_id).is_some() {
+                        store.update(device_id, None, None, Some(now)).map(|_| ())
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+        };
+        if let Err(err) = result {
+            self.record_store_error(format!(
+                "failed to update trusted device lastSeen {device_id}: {err}"
+            ));
         }
     }
 

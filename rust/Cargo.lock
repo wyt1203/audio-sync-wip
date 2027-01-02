@@ -233,6 +233,7 @@ dependencies = [
  "audiosync-media",
  "audiosync-proto",
  "base64",
+ "if-addrs",
  "rand",
  "serde_json",
  "sha2",

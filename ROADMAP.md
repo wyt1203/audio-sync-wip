@@ -47,14 +47,15 @@ Status legend: [x] done, [ ] planned. Dates are targets for a small team, not pr
 Paywalls, ads, time-limited sessions, device-count limits, closed cloud dependency. If you see one of these in AudioSync, file a bug.
 
 
-## Rust native core (0.6.0-wip, extreme-performance path)
+## Rust native core (0.7.0-wip, extreme-performance path)
 
 - [x] `audiosync-proto`, `audiosync-crypto`, `audiosync-jitter`, `audiosync-media`, `audiosync-cli` crates; 38 tests; zero-allocation assertions; `rust.yml` CI runs fmt/clippy/tests/demo/bench on Ubuntu + Windows
 - [x] Hard performance gates + measurement scripts documented in `docs/PERFORMANCE.md` and `scripts/`
 - [x] Rust audio path: libopus encode/decode (audiopus), strict WAV, WASAPI loopback/playback (cfg(windows)), CLI `host`/`listen`/`audio-selftest`, real UDP Opus end-to-end (0.5.0-wip); real-hardware loopback/playback still to verify
 - [x] Rust control plane: ECDSA P-256 identity, rustls 1.3 mutual TLS + SPKI pin/allowlist, QR pairing, approval gate, trusted store, minimal TLS control session (0.5.0-wip); pairing-token enforcement, pending-approval query, session UDP target, `PeerPolicy::accept_any()` and mDNS discovery module (0.6.0-wip)
-- [x] Control-plane ↔ audio CLI glue: `host serve` / `listener connect`, `event: <JSON>` output, identity persistence, 6 subprocess E2E tests (0.6.0-wip); mDNS auto-discovery in CLI still pending
-- [x] Native desktop GUI (`audiosync-gui`, egui): Host/Connect pages, pairing QR, Approve/Deny, stats/logs, spawns `audiosync-rs`; release zips CLI+GUI (0.6.0-wip)
+- [x] Control-plane ↔ audio CLI glue: `host serve` / `listener connect`, `event: <JSON>` output, identity persistence, 13 subprocess E2E tests (0.7.0-wip); mDNS auto-discovery (`discover`, `--mdns`) and trusted-device auto-reconnect (`trusted.json`) wired in CLI + GUI; LAN mode (`--lan`)
+- [x] Native desktop GUI (`audiosync-gui`, egui): Host/Connect pages, pairing QR, Approve/Deny, stats/logs, mDNS Discover hosts, LAN mode; spawns `audiosync-rs`; release zips CLI+GUI (0.6.0-wip/0.7.0-wip)
 - [ ] Desktop GUI fast-first-frame + startup milestones instrumentation/measurement (GUI exists in 0.6.0-wip)
 - [x] Android foreground service + notification controls + NsdManager `_audiosync._tcp` discovery (0.5.0-wip)
+- [x] Android control-plane client (pairing URI, TLS 1.3 + SPKI pin, approval/session, session-secret audio) + 19 JVM tests (0.7.0-wip); not yet device-verified
 - [ ] Android JNI/FFI to Rust core + Baseline Profiles; hardware measurements (first frame, end-to-end latency, RSS/CPU)

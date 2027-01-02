@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.0-wip] — 2027-01-03
+
+- **Trusted-device reconnect**: `ControlServer` now integrates `TrustedDeviceStore` (`set_trusted_store`): devices approved once are persisted automatically (`identity-dir/trusted.json` by default, or `--trusted-store`), reconnect without a pairing token and are auto-approved with feature intersection (must include CanReceiveAudio); unknown devices still need a valid one-time token + local approval; `SessionGrant.peer_device_id` added. Control crate: 19 tests (+1 ignored).
+- **CLI discovery & LAN**: `audiosync-rs discover [--timeout ms]` (mDNS browse `_audiosync._tcp`, `event: host/discover_finished`); `host serve --mdns` advertises via mDNS; `host serve --lan` (bind 0.0.0.0 + auto-detected LAN IPv4; uses `if-addrs` and filters VPN/virtual NICs because the default route may be a WARP tunnel; override with `--advertise-host`), `--bind`, `--advertise-host`; `listening` event adds `advertiseHost`; `listener connect` accepts no token / expired QR for trusted reconnect. 13 real subprocess E2E tests in CLI (20 total).
+- **Desktop GUI**: Host page gains mDNS advertise + LAN-mode checkboxes and shows trusted-device persistence hint; Connect page gains **Discover hosts (mDNS)** with click-to-fill and optional token for trusted reconnect. Still 14 tests.
+- **Android control-plane client**: paste pairing URI → generated ECDSA P-256 self-signed identity persisted in `filesDir/identity.json` → TLS 1.3 mutual auth with SPKI pin → RequestConnection/WatchApproval/CreateSession → receive Opus/UDP audio using the session `sessionId` + 32-byte `sessionSecret`; legacy passphrase path kept. 19 JVM unit tests (pairing URI, control frames, X.509 cert, SPKI pin); Android 10+ required for TLS 1.3; not yet run on a device.
+- **CI**: `android.yml` now runs `gradle -p android testDebugUnitTest` before building the APK.
+- **Limitations**: WASAPI loopback/playback still not hardware-verified; mDNS discover is a one-shot browse; Android control flow verified only with a JVM harness against the Rust host (no device/emulator); startup/latency/RSS/CPU remain unmeasured targets; tail PLC frames still added at end of stream.
+
 ## [0.6.0-wip] — 2027-01-02
 
 - **Control-plane ↔ audio glue (CLI)**: `audiosync-rs host serve` (QR/TLS pairing → pairing-token check → local approval → session → Opus/UDP send) and `listener connect` (QR URI or host/port/token/host-id → TLS pin → request → approval watch → session → receive → WAV/playback); stdout machine events are `event: <JSON>` lines, human logs on stderr; `--identity-dir` persists identity.crt/identity.key; `--auto-approve` or stdin `approve [id]` / `deny [id]` / `quit`; 6 real subprocess tests (auto-approve E2E, stdin approve, deny, wrong pairing token, EOF with/without pending). Local E2E: 1 s WAV → 100 frames, 100 authenticated, 0 auth failures, output 57,600 frames (1.2 s, 20 PLC tail frames), RMS 5362 vs input 5792.4.

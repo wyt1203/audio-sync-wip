@@ -44,6 +44,9 @@ jobs:
         with:
           gradle-version: '8.2'
 
+      - name: Unit tests (JVM)
+        run: gradle -p android testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build debug APK
         run: gradle -p android assembleDebug --no-daemon --stacktrace
 

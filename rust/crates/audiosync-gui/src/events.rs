@@ -93,6 +93,19 @@ pub struct ListeningInfo {
     pub expires_at: Option<u64>,
 }
 
+/// One host returned by `audiosync-rs discover` (`event: {"type":"host",...}`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiscoveredHostInfo {
+    pub name: String,
+    pub host: String,
+    pub addresses: Vec<String>,
+    pub port: u16,
+    pub device_id: String,
+    pub display_name: String,
+    pub udp_port: u16,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ApprovalRequestedInfo {

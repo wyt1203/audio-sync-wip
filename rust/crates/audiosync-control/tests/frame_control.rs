@@ -1,6 +1,7 @@
 use audiosync_control::{
     read_frame, write_frame, ConnectionFeatures, ControlClient, ControlMessage, ControlMessageType,
     ControlServer, ControlServerOptions, DeviceCredentials, PairingOffer, PeerPolicy,
+    TrustedDeviceStore,
 };
 use base64::Engine;
 use std::io::Cursor;
@@ -164,7 +165,9 @@ fn tls_control_flow_request_approve_watch_create_session() {
         server_result.is_ok(),
         "server thread failed: {server_result:?}"
     );
-    assert_eq!(server.sessions().len(), 1);
+    let grants = server.sessions();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].peer_device_id, client_id);
 }
 
 #[test]
@@ -311,6 +314,7 @@ fn pairing_token_pending_approvals_and_udp_port() {
     assert_eq!(session.udp_port, Some(41234));
     let grants = server.sessions();
     assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].peer_device_id, client_id);
     assert_eq!(grants[0].udp_port, Some(41234));
     assert_eq!(
         grants[0].peer_addr.unwrap().ip(),
@@ -319,4 +323,265 @@ fn pairing_token_pending_approvals_and_udp_port() {
 
     drop(client);
     let _ = handle.join().unwrap();
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn temp_store_path(tag: &str) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target-test-tmp")
+        .join(format!("{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("trusted.json")
+}
+
+fn connection_request(request_id: &str, display_name: &str) -> ControlMessage {
+    let mut request = ControlMessage::new(ControlMessageType::RequestConnection);
+    request.request_id = Some(request_id.to_string());
+    request.display_name = Some(display_name.to_string());
+    request.requested_features = Some(ConnectionFeatures::DEFAULT);
+    request
+}
+
+#[test]
+fn trusted_device_reconnect_skips_token_and_manual_approval() {
+    let path = temp_store_path("trusted-reconnect");
+    let server_creds = DeviceCredentials::generate("Host").unwrap();
+    let client_creds = DeviceCredentials::generate("Client").unwrap();
+    let server_id = server_creds.device_id().to_string();
+    let client_id = client_creds.device_id().to_string();
+    let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+    let addr = listener.local_addr().unwrap();
+    let server = Arc::new(
+        ControlServer::new(
+            server_creds,
+            PeerPolicy::pin(&client_id).unwrap(),
+            ControlServerOptions::default(),
+        )
+        .unwrap(),
+    );
+    server.set_trusted_store(Some(TrustedDeviceStore::new(&path).unwrap()));
+
+    // First connection: unknown device -> pending -> manual approve -> persisted.
+    let listener_thread = Arc::clone(&listener);
+    let server_thread = Arc::clone(&server);
+    let handle = thread::spawn(move || {
+        server_thread
+            .accept_and_serve(&listener_thread)
+            .map_err(|e| e.to_string())
+    });
+    let mut client =
+        ControlClient::connect(addr, &client_creds, PeerPolicy::pin(&server_id).unwrap()).unwrap();
+    let request = connection_request("r1", "Pixel");
+    client.send(&request).unwrap();
+    let result = client.receive().unwrap().unwrap();
+    assert_eq!(
+        result.message_type,
+        ControlMessageType::RequestConnectionResult
+    );
+    assert_eq!(result.status.as_deref(), Some("pending"));
+    let approval_id = result.approval_id.clone().unwrap();
+    assert_eq!(server.pending_approvals().len(), 1);
+    assert!(server.approve(&approval_id, None).unwrap());
+    assert!(server.pending_approvals().is_empty());
+    drop(client);
+    handle.join().unwrap().unwrap();
+
+    let reloaded = TrustedDeviceStore::new(&path).unwrap();
+    assert!(reloaded.is_approved(&client_id));
+    assert_eq!(
+        reloaded.find(&client_id).unwrap().features,
+        ConnectionFeatures::DEFAULT
+    );
+    assert!(reloaded.find(&client_id).unwrap().last_seen.is_some());
+    assert!(path.exists());
+    assert!(server.is_trusted(&client_id));
+    assert!(server.last_store_error().is_none());
+
+    // Trusted reconnect: pairing offer configured but no token sent; auto-approved.
+    let offer =
+        PairingOffer::create(&client_id, "127.0.0.1", 38470, Some(120), now_unix()).unwrap();
+    server.set_pairing_offer(Some(offer));
+    let listener_thread = Arc::clone(&listener);
+    let server_thread = Arc::clone(&server);
+    let handle = thread::spawn(move || {
+        server_thread
+            .accept_and_serve(&listener_thread)
+            .map_err(|e| e.to_string())
+    });
+    let mut client =
+        ControlClient::connect(addr, &client_creds, PeerPolicy::pin(&server_id).unwrap()).unwrap();
+    let request = connection_request("r2", "Pixel 2");
+    assert!(request.pairing_token.is_none());
+    client.send(&request).unwrap();
+    let result = client.receive().unwrap().unwrap();
+    assert_eq!(
+        result.message_type,
+        ControlMessageType::RequestConnectionResult
+    );
+    assert_eq!(result.status.as_deref(), Some("approved"));
+    let approval_id = result.approval_id.clone().unwrap();
+    assert!(server.pending_approvals().is_empty());
+
+    let mut watch = ControlMessage::new(ControlMessageType::WatchApproval);
+    watch.request_id = Some("r3".to_string());
+    watch.approval_id = Some(approval_id.clone());
+    client.send(&watch).unwrap();
+    let event = client.receive().unwrap().unwrap();
+    assert_eq!(event.message_type, ControlMessageType::ApprovalEvent);
+    assert_eq!(event.status.as_deref(), Some("approved"));
+    assert_eq!(event.features, Some(ConnectionFeatures::DEFAULT));
+
+    let mut create = ControlMessage::new(ControlMessageType::CreateSession);
+    create.request_id = Some("r4".to_string());
+    create.approval_id = Some(approval_id);
+    create.udp_port = Some(41234);
+    client.send(&create).unwrap();
+    let session = client.receive().unwrap().unwrap();
+    assert_eq!(
+        session.message_type,
+        ControlMessageType::CreateSessionResult
+    );
+    assert_ne!(session.session_id.unwrap(), 0);
+    assert_eq!(session.udp_port, Some(41234));
+    let grants = server.sessions();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].peer_device_id, client_id);
+    drop(client);
+    handle.join().unwrap().unwrap();
+
+    let reloaded2 = TrustedDeviceStore::new(&path).unwrap();
+    assert_eq!(reloaded2.find(&client_id).unwrap().name, "Pixel 2");
+    assert!(reloaded2.find(&client_id).unwrap().last_seen.is_some());
+    assert_eq!(
+        reloaded2.find(&client_id).unwrap().features,
+        ConnectionFeatures::DEFAULT
+    );
+    assert!(server.last_store_error().is_none());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn unknown_device_needs_valid_pairing_token_even_with_trusted_store() {
+    let path = temp_store_path("trusted-unknown");
+    let server_creds = DeviceCredentials::generate("Host").unwrap();
+    let client_creds = DeviceCredentials::generate("Client").unwrap();
+    let server_id = server_creds.device_id().to_string();
+    let client_id = client_creds.device_id().to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Arc::new(
+        ControlServer::new(
+            server_creds,
+            PeerPolicy::pin(&client_id).unwrap(),
+            ControlServerOptions::default(),
+        )
+        .unwrap(),
+    );
+    server.set_trusted_store(Some(TrustedDeviceStore::new(&path).unwrap()));
+    let offer =
+        PairingOffer::create(&client_id, "127.0.0.1", 38470, Some(120), now_unix()).unwrap();
+    let token = offer.token().to_string();
+    server.set_pairing_offer(Some(offer));
+    let server_thread = Arc::clone(&server);
+    let handle = thread::spawn(move || {
+        server_thread
+            .accept_and_serve(&listener)
+            .map_err(|e| e.to_string())
+    });
+    let mut client =
+        ControlClient::connect(addr, &client_creds, PeerPolicy::pin(&server_id).unwrap()).unwrap();
+
+    let mut request = connection_request("r1", "Unknown");
+    client.send(&request).unwrap();
+    let missing = client.receive().unwrap().unwrap();
+    assert_eq!(missing.message_type, ControlMessageType::Error);
+    assert_eq!(missing.error.as_deref(), Some("invalid_pairing_token"));
+    assert!(server.pending_approvals().is_empty());
+
+    request.request_id = Some("r2".to_string());
+    request.pairing_token = Some("wrong-token".to_string());
+    client.send(&request).unwrap();
+    let wrong = client.receive().unwrap().unwrap();
+    assert_eq!(wrong.error.as_deref(), Some("invalid_pairing_token"));
+    assert!(server.pending_approvals().is_empty());
+
+    request.request_id = Some("r3".to_string());
+    request.pairing_token = Some(token);
+    client.send(&request).unwrap();
+    let result = client.receive().unwrap().unwrap();
+    assert_eq!(
+        result.message_type,
+        ControlMessageType::RequestConnectionResult
+    );
+    assert_eq!(result.status.as_deref(), Some("pending"));
+    assert_eq!(server.pending_approvals().len(), 1);
+    assert!(!server.is_trusted(&client_id));
+    assert!(server.last_store_error().is_none());
+
+    drop(client);
+    let _ = handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn trusted_device_without_receive_audio_gets_feature_not_granted() {
+    let path = temp_store_path("trusted-no-receive");
+    let server_creds = DeviceCredentials::generate("Host").unwrap();
+    let client_creds = DeviceCredentials::generate("Client").unwrap();
+    let server_id = server_creds.device_id().to_string();
+    let client_id = client_creds.device_id().to_string();
+    let mut store = TrustedDeviceStore::new(&path).unwrap();
+    store
+        .add(
+            &client_id,
+            "Pixel",
+            ConnectionFeatures::CAN_SEND_AUDIO,
+            now_unix(),
+        )
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Arc::new(
+        ControlServer::new(
+            server_creds,
+            PeerPolicy::pin(&client_id).unwrap(),
+            ControlServerOptions::default(),
+        )
+        .unwrap(),
+    );
+    server.set_trusted_store(Some(store));
+    server.set_pairing_offer(Some(
+        PairingOffer::create(&client_id, "127.0.0.1", 38470, Some(120), now_unix()).unwrap(),
+    ));
+    let server_thread = Arc::clone(&server);
+    let handle = thread::spawn(move || {
+        server_thread
+            .accept_and_serve(&listener)
+            .map_err(|e| e.to_string())
+    });
+    let mut client =
+        ControlClient::connect(addr, &client_creds, PeerPolicy::pin(&server_id).unwrap()).unwrap();
+    let request = connection_request("r1", "Pixel");
+    client.send(&request).unwrap();
+    let error = client.receive().unwrap().unwrap();
+    assert_eq!(error.message_type, ControlMessageType::Error);
+    assert_eq!(error.error.as_deref(), Some("feature_not_granted"));
+    assert!(server.pending_approvals().is_empty());
+    drop(client);
+    let _ = handle.join().unwrap();
+
+    let reloaded = TrustedDeviceStore::new(&path).unwrap();
+    assert_eq!(
+        reloaded.find(&client_id).unwrap().features,
+        ConnectionFeatures::CAN_SEND_AUDIO
+    );
+    assert!(server.last_store_error().is_none());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

@@ -51,7 +51,8 @@ Paywalls, ads, time-limited sessions, device-count limits, closed cloud dependen
 
 - [x] `audiosync-proto`, `audiosync-crypto`, `audiosync-jitter`, `audiosync-media`, `audiosync-cli` crates; 38 tests; zero-allocation assertions; `rust.yml` CI runs fmt/clippy/tests/demo/bench on Ubuntu + Windows
 - [x] Hard performance gates + measurement scripts documented in `docs/PERFORMANCE.md` and `scripts/`
-- [ ] Rust audio path: WASAPI loopback capture + libopus encode/decode + playback (replace the .NET Host hot path)
-- [ ] Rust control plane: TLS 1.3 / SPKI pinning / discovery / trusted store (replace .NET Control)
+- [x] Rust audio path: libopus encode/decode (audiopus), strict WAV, WASAPI loopback/playback (cfg(windows)), CLI `host`/`listen`/`audio-selftest`, real UDP Opus end-to-end (0.5.0-wip); real-hardware loopback/playback still to verify
+- [x] Rust control plane: ECDSA P-256 identity, rustls 1.3 mutual TLS + SPKI pin/allowlist, QR pairing, approval gate, trusted store, minimal TLS control session (0.5.0-wip); discovery/CLI integration pending
 - [ ] Native desktop UI (egui/native) with fast first frame; startup milestones instrumented
+- [x] Android foreground service + notification controls + NsdManager `_audiosync._tcp` discovery (0.5.0-wip)
 - [ ] Android JNI/FFI to Rust core + Baseline Profiles; hardware measurements (first frame, end-to-end latency, RSS/CPU)

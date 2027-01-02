@@ -1,0 +1,17 @@
+[package]
+name = "audiosync-audio"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "AudioSync Rust audio pipeline: Opus (audiopus/libopus), strict 48 kHz stereo 16-bit WAV, and WASAPI capture/playback"
+
+[lib]
+name = "audiosync_audio"
+path = "src/lib.rs"
+
+[dependencies]
+audiopus = "0.3.0-rc.0"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.29"
+windows-core = "0.101"

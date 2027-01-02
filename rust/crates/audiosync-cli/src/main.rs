@@ -1,8 +1,13 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::env;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use audiosync_cli::alloc_counter;
+use audiosync_cli::audio_cmd::{
+    self, AudioHostConfig, AudioHostInput, AudioListenConfig, AudioListenOutput, DEFAULT_PASSPHRASE,
+};
 use audiosync_cli::bench::{self, BenchConfig};
 use audiosync_cli::demo::{self, DemoConfig};
 
@@ -55,6 +60,9 @@ fn run() -> Result<(), String> {
         }
         "demo" => run_demo_command(&args[1..]),
         "bench" => run_bench_command(&args[1..]),
+        "host" => run_audio_host_command(&args[1..]),
+        "listen" => run_audio_listen_command(&args[1..]),
+        "audio-selftest" => run_audio_selftest_command(&args[1..]),
         other => Err(format!("unknown command '{other}' (try --help)")),
     }
 }
@@ -69,6 +77,251 @@ fn next_value<'a>(args: &'a [String], index: &mut usize, flag: &str) -> Result<&
 fn parse_usize(text: &str, flag: &str) -> Result<usize, String> {
     text.parse::<usize>()
         .map_err(|_| format!("invalid value '{text}' for {flag}"))
+}
+
+fn parse_f64(text: &str, flag: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .map_err(|_| format!("invalid value '{text}' for {flag}"))
+}
+
+fn resolve_target(spec: &str) -> Result<SocketAddr, String> {
+    if let Ok(addr) = spec.parse::<SocketAddr>() {
+        return Ok(addr);
+    }
+    let mut addresses: Vec<SocketAddr> = spec
+        .to_socket_addrs()
+        .map_err(|err| format!("resolve --to '{spec}': {err}"))?
+        .collect();
+    addresses.sort_by_key(|addr| if addr.is_ipv4() { 0 } else { 1 });
+    addresses
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("--to '{spec}' resolved to no address"))
+}
+
+fn run_audio_host_command(args: &[String]) -> Result<(), String> {
+    let mut wav: Option<PathBuf> = None;
+    let mut loopback = false;
+    let mut target_specs: Vec<String> = Vec::new();
+    let mut passphrase: Option<String> = None;
+    let mut bitrate = audio_cmd::DEFAULT_BITRATE;
+    let mut seconds: Option<f64> = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--wav" => wav = Some(PathBuf::from(next_value(args, &mut index, "--wav")?)),
+            "--loopback" => loopback = true,
+            "--to" => {
+                let value = next_value(args, &mut index, "--to")?;
+                target_specs.extend(
+                    value
+                        .split(',')
+                        .map(|part| part.trim().to_string())
+                        .filter(|part| !part.is_empty()),
+                );
+            }
+            "--passphrase" => {
+                passphrase = Some(next_value(args, &mut index, "--passphrase")?.to_string());
+            }
+            "--bitrate" => {
+                let value = next_value(args, &mut index, "--bitrate")?;
+                bitrate = value
+                    .parse::<i32>()
+                    .map_err(|_| format!("invalid value '{value}' for --bitrate"))?;
+            }
+            "--seconds" => {
+                seconds = Some(parse_f64(
+                    next_value(args, &mut index, "--seconds")?,
+                    "--seconds",
+                )?);
+            }
+            "-h" | "--help" => {
+                println!("Usage: audiosync-rs host (--wav <in.wav> | --loopback) --to <host:port>[,<host:port>...] [--passphrase <p>] [--bitrate <bps>] [--seconds <s>]");
+                println!("      --to may be repeated and each value may be a comma-separated list. Default passphrase: {DEFAULT_PASSPHRASE}; secret = SHA256(passphrase).");
+                return Ok(());
+            }
+            other => return Err(format!("unknown host option '{other}'")),
+        }
+        index += 1;
+    }
+    if target_specs.is_empty() {
+        return Err("host requires --to <host:port>[,<host:port>...]".to_string());
+    }
+    let input = match (wav, loopback) {
+        (Some(_), true) => return Err("choose either --wav or --loopback, not both".to_string()),
+        (None, false) => {
+            return Err("host requires --wav <in.wav> or --loopback".to_string());
+        }
+        (Some(path), false) => AudioHostInput::Wav(path),
+        (None, true) => AudioHostInput::Loopback,
+    };
+    let targets = target_specs
+        .iter()
+        .map(|spec| resolve_target(spec))
+        .collect::<Result<Vec<_>, _>>()?;
+    let passphrase = passphrase.unwrap_or_else(|| DEFAULT_PASSPHRASE.to_string());
+    let config = AudioHostConfig {
+        input,
+        targets: targets.clone(),
+        passphrase,
+        bitrate,
+        seconds,
+    };
+    let report = audio_cmd::run_audio_host(&config)?;
+    println!(
+        "host: source={} -> {} receiver(s) [{}] | Opus 10 ms 48 kHz stereo | session=0x{:08X} secret=SHA256(passphrase)",
+        report.source,
+        report.targets.len(),
+        targets
+            .iter()
+            .map(|target| target.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        audio_cmd::SESSION_ID
+    );
+    println!(
+        "host: sent_frames={} sent_datagrams={} failed_sends={} sent_bytes={} elapsed_ms={:.1}",
+        report.sent_frames,
+        report.sent_datagrams,
+        report.failed_sends,
+        report.sent_bytes,
+        report.elapsed_ms
+    );
+    for (index, stat) in report.targets.iter().enumerate() {
+        println!(
+            "host: target[{}] name={} endpoint={} session=0x{:08X} pipeline={} stream={} next_seq={} sent={} failed={} bytes={} last_error={}",
+            index,
+            stat.name.as_deref().unwrap_or("-"),
+            stat.endpoint,
+            stat.session_id,
+            stat.pipeline_id,
+            stat.stream_id,
+            stat.next_sequence,
+            stat.sent,
+            stat.failed,
+            stat.bytes,
+            stat.last_error.as_deref().unwrap_or("-")
+        );
+    }
+    Ok(())
+}
+
+fn run_audio_listen_command(args: &[String]) -> Result<(), String> {
+    let mut port: Option<u16> = None;
+    let mut passphrase: Option<String> = None;
+    let mut out_wav: Option<PathBuf> = None;
+    let mut device = false;
+    let mut seconds: Option<f64> = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--port" => {
+                let value = next_value(args, &mut index, "--port")?;
+                port = Some(
+                    value
+                        .parse::<u16>()
+                        .map_err(|_| format!("invalid value '{value}' for --port"))?,
+                );
+            }
+            "--passphrase" => {
+                passphrase = Some(next_value(args, &mut index, "--passphrase")?.to_string());
+            }
+            "--out-wav" => {
+                out_wav = Some(PathBuf::from(next_value(args, &mut index, "--out-wav")?));
+            }
+            "--device" => device = true,
+            "--seconds" => {
+                seconds = Some(parse_f64(
+                    next_value(args, &mut index, "--seconds")?,
+                    "--seconds",
+                )?);
+            }
+            "-h" | "--help" => {
+                println!("Usage: audiosync-rs listen --port <p> (--out-wav <out.wav> | --device) [--passphrase <p>] [--seconds <s>]");
+                println!("      --device uses Windows WASAPI; --seconds stops automatically (Ctrl+C stops otherwise). Default passphrase: {DEFAULT_PASSPHRASE}.");
+                return Ok(());
+            }
+            other => return Err(format!("unknown listen option '{other}'")),
+        }
+        index += 1;
+    }
+    let port = port.ok_or_else(|| "listen requires --port <p>".to_string())?;
+    let output = match (out_wav, device) {
+        (Some(_), true) => return Err("choose either --out-wav or --device, not both".to_string()),
+        (None, false) => {
+            return Err("listen requires --out-wav <out.wav> or --device".to_string());
+        }
+        (Some(path), false) => AudioListenOutput::Wav(path),
+        (None, true) => AudioListenOutput::Device,
+    };
+    let output_description = match &output {
+        AudioListenOutput::Wav(path) => format!("wav:{}", path.display()),
+        AudioListenOutput::Device => "wasapi-device".to_string(),
+    };
+    let config = AudioListenConfig {
+        port,
+        passphrase: passphrase.unwrap_or_else(|| DEFAULT_PASSPHRASE.to_string()),
+        output,
+        seconds,
+    };
+    let report = audio_cmd::run_audio_listen(&config)?;
+    println!(
+        "listen: port={} output={} | Opus 10 ms 48 kHz stereo | session=0x{:08X} secret=SHA256(passphrase)",
+        port,
+        output_description,
+        audio_cmd::SESSION_ID
+    );
+    println!(
+        "listen: datagrams={} authenticated={} auth_failed={} ignored={} audio_packets={} emitted={} decoded_frames={} plc_frames={} output_frames={} target={} jitter_ms={:.2} buffered={}",
+        report.datagrams,
+        report.authenticated,
+        report.auth_failed,
+        report.ignored,
+        report.audio_packets,
+        report.emitted,
+        report.decoded_frames,
+        report.plc_frames,
+        report.output_frames,
+        report.target_frames,
+        report.jitter_ms,
+        report.buffered_frames
+    );
+    Ok(())
+}
+
+fn run_audio_selftest_command(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        println!("Usage: audiosync-rs audio-selftest");
+        println!("      1 s 440 Hz 48 kHz stereo sine -> Opus -> MediaFanOut/AES-GCM -> real UDP loopback -> JitterBuffer -> decode/PLC -> WAV validation.");
+        return Ok(());
+    }
+    if let Some(arg) = args.first() {
+        return Err(format!("unknown audio-selftest option '{arg}'"));
+    }
+    let report = audio_cmd::run_audio_selftest()?;
+    println!(
+        "audio-selftest: sent_frames={} sent_datagrams={} failed_sends={} sent_bytes={} datagrams={} authenticated={} auth_failed={} audio_packets={} emitted={} decoded_frames={} plc_frames={} output_frames={} duration_s={:.3} rms={:.1} wav_bytes={} wav_roundtrip_samples={} target={} jitter_ms={:.2}",
+        report.sent_frames,
+        report.sent_datagrams,
+        report.failed_sends,
+        report.sent_bytes,
+        report.datagrams,
+        report.authenticated,
+        report.auth_failed,
+        report.audio_packets,
+        report.emitted,
+        report.decoded_frames,
+        report.plc_frames,
+        report.output_frames,
+        report.duration_s,
+        report.rms,
+        report.wav_bytes,
+        report.wav_roundtrip_samples,
+        report.target_frames,
+        report.jitter_ms
+    );
+    println!("audio-selftest: PASS");
+    Ok(())
 }
 
 fn run_demo_command(args: &[String]) -> Result<(), String> {
@@ -102,7 +355,10 @@ fn run_demo_command(args: &[String]) -> Result<(), String> {
     let report = demo::run_demo(config)?;
     println!(
         "demo: targets={} frames={} loss={}% payload={}B synthetic_clock=ms udp=127.0.0.1 loopback aes=256-gcm",
-        report.config.listeners, report.config.frames, report.config.loss_percent, report.config.payload_bytes
+        report.config.listeners,
+        report.config.frames,
+        report.config.loss_percent,
+        report.config.payload_bytes
     );
     println!(
         "demo: host sent_frames={} sent_datagrams={} failed={} bytes={}",
@@ -187,7 +443,7 @@ fn run_bench_command(args: &[String]) -> Result<(), String> {
 }
 
 fn print_usage() {
-    println!("audiosync-rs — AudioSync Rust native core demo/bench CLI");
+    println!("audiosync-rs — AudioSync Rust native core CLI");
     println!();
     println!("Usage:");
     println!(
@@ -196,5 +452,11 @@ fn print_usage() {
     println!("      Real UDP loopback + AES-256-GCM + synthetic clock; default 3 listeners, 120 frames, 3% loss, 160-byte payload.");
     println!("  audiosync-rs bench [--iters N] [--payload BYTES]");
     println!("      seal_into/seal_vec, open_into/open_vec and jitter offer/pop ns/op, MB/s and allocations (run with --release).");
+    println!("  audiosync-rs host (--wav <in.wav> | --loopback) --to <host:port>[,<host:port>...] [--passphrase <p>] [--bitrate <bps>] [--seconds <s>]");
+    println!("      Opus 10 ms 48 kHz stereo -> MediaFanOut/AES-GCM -> UDP; --to may be repeated; --loopback requires Windows WASAPI.");
+    println!("  audiosync-rs listen --port <p> (--out-wav <out.wav> | --device) [--passphrase <p>] [--seconds <s>]");
+    println!("      UDP -> MediaProtector/ReplayWindow -> JitterBuffer -> Opus decode/PLC -> WAV or Windows WASAPI; default passphrase: {DEFAULT_PASSPHRASE}.");
+    println!("  audiosync-rs audio-selftest");
+    println!("      1 s 440 Hz sine -> Opus -> AES-GCM -> real UDP loopback -> decode -> RMS/duration/WAV validation (exit 0 on PASS).");
     println!("  audiosync-rs --help");
 }

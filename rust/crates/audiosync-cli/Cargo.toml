@@ -18,3 +18,5 @@ audiosync-proto = { path = "../audiosync-proto" }
 audiosync-crypto = { path = "../audiosync-crypto" }
 audiosync-jitter = { path = "../audiosync-jitter" }
 audiosync-media = { path = "../audiosync-media" }
+audiosync-audio = { path = "../audiosync-audio" }
+sha2 = { workspace = true }

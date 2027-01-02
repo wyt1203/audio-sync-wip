@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0-wip] — 2027-01-02
+
+- **Rust audio** (`audiosync-audio` + CLI `host`/`listen`/`audio-selftest`): real libopus via `audiopus` 0.3 (48 kHz stereo, 10 ms, PLC), strict WAV I/O, Windows WASAPI loopback capture + playback (`wasapi` 0.29), multi-target `host --to`, real UDP Opus end-to-end; selftest PASS, 6+7 tests. `--loopback` initialised but silent in the headless test box; `--device` not hardware-verified.
+- **Rust control plane** (`audiosync-control`): rcgen ECDSA P-256 device credentials (365 d), SPKI deviceId, rustls 0.23 mutual TLS 1.3 with SPKI pin/allowlist verifier (mandatory client cert), QR pairing payload, PairingOffer (code/token/TTL/lockout), HostApprovalGate, TrustedDeviceStore, control frames + minimal TLS RequestConnection→Approve→WatchApproval→CreateSession; 11 tests.
+- **Android**: foreground service `ReceiverService` (mediaPlayback FGS, notification + Stop action, PARTIAL_WAKE_LOCK), POST_NOTIFICATIONS flow, NsdManager `_audiosync._tcp` discovery with clickable host list.
+- **CI**: `rust.yml` now builds libopus via CMake (`CMAKE_POLICY_VERSION_MINIMUM=3.5`), runs `audio-selftest`; release Rust binaries include audio/control (host/listen).
+- Rust workspace: 57 tests across 7 crates.
+
 ## [0.4.0-wip] — 2026-12-30
 
 - **Rust native core** (`rust/`, workspace with glob members):

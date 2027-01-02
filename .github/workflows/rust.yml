@@ -23,6 +23,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -39,6 +41,9 @@ jobs:
         working-directory: rust
       - name: Tests (release)
         run: cargo test --workspace --release
+        working-directory: rust
+      - name: Audio self-test (libopus + AES-256-GCM + UDP)
+        run: cargo run --release -p audiosync-cli -- audio-selftest
         working-directory: rust
       - name: Demo (real UDP + AES-256-GCM)
         run: cargo run --release -p audiosync-cli -- demo --frames 120 --loss 3

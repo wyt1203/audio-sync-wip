@@ -1,0 +1,20 @@
+[package]
+name = "audiosync-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AudioSync control plane: device identity, SPKI-pinned mTLS, QR pairing, approval, trusted store"
+
+[dependencies]
+audiosync-proto = { path = "../audiosync-proto" }
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pemfile = "2"
+x509-parser = "0.16"
+sha2 = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+rand = "0.8"
+time = "0.3"

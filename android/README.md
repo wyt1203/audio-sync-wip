@@ -27,3 +27,12 @@ Single-Activity Kotlin prototype for AudioSync v1 media over UDP. Plain XML layo
 - Single Activity; no foreground service / notification / audio focus / NSD discovery / control-plane TLS / microphone uplink. Partial WakeLock while started; screen-off OEM restrictions may still apply.
 - No package/control-plane handshake: uses fixed configured sessionId + passphrase (matches Host demo defaults).
 - Not compiled locally in this environment (no Android SDK); CI is the intended first build. If CI fails, check AGP/Kotlin/Gradle alignment (AGP 8.2.2 / Gradle 8.2 / Kotlin 1.9.22 / compileSdk 34) and SDK license step.
+
+
+## Foreground service, notification, and LAN discovery (task-26)
+
+- `AudioReceiver` is now owned by `ReceiverService` (foreground service, `android:foregroundServiceType="mediaPlayback"`). Permissions: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `POST_NOTIFICATIONS` (runtime request on Android 13+), `WAKE_LOCK`, `INTERNET`.
+- `MainActivity` Start validates inputs and starts the service via `startForegroundService()`; Stop calls `stopService()`. The service holds the `PARTIAL_WAKE_LOCK`, polls stats into a static `ReceiverService.state` bridge (no AndroidX), and updates an ongoing notification with received/auth-failed/PLC/buffer counters and a **Stop** action. Notification Stop → `ACTION_STOP` stops the receiver, removes the foreground notification, and stops the service.
+- Android 14+ compliance: manifest declares the `mediaPlayback` FGS type and `FOREGROUND_SERVICE_MEDIA_PLAYBACK`; `startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)` is called immediately in `onStartCommand`; service is started only from the visible Activity (permission flow); `START_NOT_STICKY` (no restart without config).
+- `Discover LAN hosts` uses `NsdManager` (`_audiosync._tcp`, DNS-SD): resolves services one at a time (5 s timeout), handles resolve failure/timeout, shows a clickable list of name + host:port; tapping an entry fills Host and Port fields. `NsdServiceInfo.hostAddresses` is used on API 34+, `host` fallback on older versions.
+- Still framework/Kotlin stdlib only (no AndroidX). Known prototype limits: no control-plane/session handshake, NSD discovery depends on LAN/mDNS support (emulator caveat), Android 13+ denied notification permission still allows FGS but hides the notification; start from background is not supported.

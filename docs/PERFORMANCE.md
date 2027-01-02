@@ -164,3 +164,8 @@
 | `demo` 1 host → 3 listeners（120 帧、3% 丢包、合成时钟、真实 UDP loopback + AES-GCM） | 360 datagrams；349 authenticated；0 auth failures；11 PLC；result=OK |
 
 说明：以上是单机单次开发快照，未在受控基准环境复测；大 buffer（≥1 MiB）AES-GCM ≥1 GB/s 的门槛尚未测量（当前只测 160 B 单包）；开屏/启动/端到端音频延迟/RSS/CPU/二进制大小尚无实测，仍需在 Rust 音频/UI 落地后按 §1–§2 方法验收。
+
+## 7. Rust 音频链路（0.5.0-wip）已验证与未验证
+
+- 已验证（本地、release）：`audio-selftest` 1 s 440 Hz 立体声 sine → libopus 10 ms 帧 → AES-256-GCM → 真实 UDP loopback → 抖动缓冲 → 解码 → WAV 校验：`sent_frames=100 authenticated=100 auth_failed=0 decoded_frames=100 plc_frames=0 output_frames=48000 duration_s=1.000 rms=5804.6` → PASS；CLI `host`（WAV 输入）→ 2 个 `listen` 进程：每个 100 帧、`authenticated=100`、输出 WAV 48 kHz/16-bit/stereo、RMS≈5598（输入 5792）。
+- 未验证/限制：`--loopback` 在本无播放环境初始化成功但读到 0 帧；`--device` 出声未做硬件验证；端到端音频延迟（采集回调→接收渲染）尚无硬件时间戳数据；开屏/启动/RSS/CPU/大 buffer AES 仍待按 §1–§2 测量。Rust 音频路径使用 10 ms 帧、初始抖动缓冲 target=3 帧（30 ms），并包含编解码/重采样前的 WAV 严格格式要求（48 kHz/16-bit/stereo）。

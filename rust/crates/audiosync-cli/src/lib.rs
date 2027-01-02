@@ -23,5 +23,6 @@ pub mod alloc_counter {
     }
 }
 
+pub mod audio_cmd;
 pub mod bench;
 pub mod demo;

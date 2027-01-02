@@ -43,7 +43,7 @@ jobs:
             cp pubhost/audiosync-host "out/audiosync-host-$RID"
           fi
           ls -l out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: audiosync-${{ matrix.rid }}
           path: out/*
@@ -75,7 +75,7 @@ jobs:
           mkdir -p ../dist-rust
           cp "target/release/${{ matrix.bin }}" "../dist-rust/${{ matrix.out }}"
           ls -l ../dist-rust
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: audiosync-rs-${{ matrix.rid }}
           path: dist-rust/*
@@ -122,7 +122,7 @@ jobs:
           cp rust/target/release/audiosync-gui dist/audiosync-gui
           (cd dist && zip -j audiosync-desktop-linux-x64.zip audiosync-rs audiosync-gui)
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: audiosync-desktop-${{ matrix.rid }}
           path: dist/audiosync-desktop-${{ matrix.rid }}.zip

@@ -25,10 +25,11 @@ class ReceiverService : Service() {
     data class ServiceState(
         val running: Boolean,
         val snapshot: AudioReceiver.Snapshot?,
-        val message: String
+        val message: String,
+        val backend: String = ""
     )
 
-    private var receiver: AudioReceiver? = null
+    private var receiver: ReceiverBackend? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var foregroundStarted = false
     private lateinit var notificationManager: NotificationManager
@@ -38,7 +39,7 @@ class ReceiverService : Service() {
         override fun run() {
             val r = receiver
             if (r == null) return
-            publishSnapshot(r.snapshot())
+            publishSnapshot(r.snapshot(), r.backendName)
             updateNotification()
             handler.postDelayed(this, 500L)
         }
@@ -55,8 +56,9 @@ class ReceiverService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
+            val backend = receiver?.backendName ?: state.backend
             val snap = stopReceiverOnly()
-            state = ServiceState(false, snap, "已停止")
+            state = ServiceState(false, snap, "已停止", backend)
             removeForeground()
             stopSelf()
             return START_NOT_STICKY
@@ -109,19 +111,32 @@ class ReceiverService : Service() {
     }
 
     private fun startReceiver(host: String, port: Int, sessionId: Long, passphrase: String) {
-        startReceiverInternal(AudioReceiver(host, port, sessionId, passphrase), port)
+        // Manual mode: same SHA-256(passphrase) derivation as AudioReceiver's legacy constructor.
+        val secret = Protocol.deriveSecret(passphrase)
+        startReceiverInternal(host, port, sessionId, secret)
     }
 
     private fun startReceiverWithSecret(host: String, port: Int, sessionId: Long, secret: ByteArray) {
-        startReceiverInternal(AudioReceiver(host, port, sessionId, secret), port)
+        startReceiverInternal(host, port, sessionId, secret)
     }
 
-    private fun startReceiverInternal(r: AudioReceiver, port: Int) {
+    /**
+     * Prefers the Rust JNI receiver whenever libaudiosync_core.so was loaded; otherwise falls back
+     * to the pure-Kotlin AudioReceiver. Both backends take the same 32-byte raw secret and share
+     * AudioReceiver.Snapshot / ReceiverBackend, so notification, Stop and WakeLock logic is shared.
+     */
+    private fun startReceiverInternal(host: String, port: Int, sessionId: Long, secret: ByteArray) {
         // Starting a new session replaces the previous one.
         stopReceiverOnly()
         state = ServiceState(true, null, "正在启动 UDP " + port + "…")
         acquireWakeLock()
+        val r: ReceiverBackend = if (NativeCore.available) {
+            RustAudioReceiver(host, port, sessionId, secret)
+        } else {
+            AudioReceiver(host, port, sessionId, secret)
+        }
         receiver = r
+        state = ServiceState(true, null, "正在启动 UDP " + port + "…", r.backendName)
         r.start()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
@@ -143,8 +158,8 @@ class ReceiverService : Service() {
         return snap
     }
 
-    private fun publishSnapshot(snap: AudioReceiver.Snapshot) {
-        state = ServiceState(true, snap, "")
+    private fun publishSnapshot(snap: AudioReceiver.Snapshot, backend: String = "") {
+        state = ServiceState(true, snap, "", backend)
     }
 
     private fun beginForeground(): Boolean {
@@ -200,6 +215,11 @@ class ReceiverService : Service() {
     private fun buildNotification(): Notification {
         val st = state
         val snap = st.snapshot
+        val backendLabel = when (st.backend) {
+            "rust" -> " · Rust JNI"
+            "kotlin" -> " · Kotlin"
+            else -> ""
+        }
         val text = when {
             snap != null -> "收包 " + snap.datagrams +
                 " | 认证失败 " + snap.authFailed +
@@ -223,7 +243,7 @@ class ReceiverService : Service() {
         )
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_audio)
-            .setContentTitle("AudioSync 接收中")
+            .setContentTitle("AudioSync 接收中" + backendLabel)
             .setContentText(text)
             .setContentIntent(openIntent)
             .setOngoing(true)
@@ -268,11 +288,12 @@ class ReceiverService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
+        val backend = receiver?.backendName ?: state.backend
         if (receiver != null) {
             val snap = stopReceiverOnly()
-            state = ServiceState(false, snap, "已停止")
+            state = ServiceState(false, snap, "已停止", backend)
         } else if (state.running) {
-            state = ServiceState(false, null, "已停止")
+            state = ServiceState(false, null, "已停止", backend)
         }
         removeForeground()
         super.onDestroy()

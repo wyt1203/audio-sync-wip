@@ -145,8 +145,19 @@ fn binary_bench_command_succeeds_and_reports_allocations() {
         "open_vec",
         "jitter_offer",
         "jitter_pop",
+        "aes_gcm_64k_seal_into",
+        "aes_gcm_64k_open_into",
     ] {
         assert!(stdout.contains(name), "missing bench line {name}: {stdout}");
+    }
+    for name in ["aes_gcm_64k_seal_into", "aes_gcm_64k_open_into"] {
+        let line = stdout
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap_or_else(|| panic!("missing bench line {name}: {stdout}"));
+        assert!(line.contains("ns/op="), "line: {line}");
+        assert!(line.contains("MB/s="), "line: {line}");
+        assert!(line.contains("allocs/op=0.00"), "line: {line}");
     }
     assert!(
         stdout.contains("ns/op=") && stdout.contains("MB/s="),

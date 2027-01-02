@@ -1,4 +1,4 @@
-use audiosync_crypto::MediaProtector;
+use audiosync_crypto::{open_raw_into, seal_raw_into, MediaProtector, RawAes256Gcm, TAG_SIZE};
 use audiosync_proto::{CodecId, FrameDuration, MediaFlags, MediaHeader, PacketType};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -107,4 +107,62 @@ fn hot_paths_do_not_allocate() {
         in_place_allocs, 0,
         "open_in_place must not allocate on the hot path"
     );
+}
+
+#[test]
+fn raw_aes_gcm_hot_paths_do_not_allocate() {
+    let key = [0x42u8; 32];
+    let nonce = [0x24u8; 12];
+    let raw = RawAes256Gcm::new(&key).expect("raw cipher");
+    let plaintext = vec![0x5Au8; 65_536];
+    let mut sealed = vec![0u8; plaintext.len() + TAG_SIZE];
+    let mut opened = vec![0u8; plaintext.len()];
+
+    let (written, seal_allocs) = measure(|| {
+        raw.seal_into(&nonce, b"aad", &plaintext, &mut sealed)
+            .unwrap()
+    });
+    assert_eq!(written, plaintext.len() + TAG_SIZE);
+    assert_eq!(
+        seal_allocs, 0,
+        "seal_into must not allocate on the hot path"
+    );
+
+    let (opened_len, open_allocs) = measure(|| {
+        raw.open_into(&nonce, b"aad", &sealed[..written], &mut opened)
+            .unwrap()
+    });
+    assert_eq!(opened_len, plaintext.len());
+    assert_eq!(
+        open_allocs, 0,
+        "open_into must not allocate on the hot path"
+    );
+    assert_eq!(opened, plaintext);
+
+    // Free-function wrappers (including key schedule setup) also allocate nothing.
+    let mut free_sealed = vec![0u8; plaintext.len() + TAG_SIZE];
+    let mut free_opened = vec![0u8; plaintext.len()];
+    let (free_written, free_seal_allocs) =
+        measure(|| seal_raw_into(&key, &nonce, b"aad", &plaintext, &mut free_sealed).unwrap());
+    assert_eq!(free_written, plaintext.len() + TAG_SIZE);
+    assert_eq!(
+        free_seal_allocs, 0,
+        "seal_raw_into must not allocate on the hot path"
+    );
+    let (free_opened_len, free_open_allocs) = measure(|| {
+        open_raw_into(
+            &key,
+            &nonce,
+            b"aad",
+            &free_sealed[..free_written],
+            &mut free_opened,
+        )
+        .unwrap()
+    });
+    assert_eq!(free_opened_len, plaintext.len());
+    assert_eq!(
+        free_open_allocs, 0,
+        "open_raw_into must not allocate on the hot path"
+    );
+    assert_eq!(free_opened, plaintext);
 }

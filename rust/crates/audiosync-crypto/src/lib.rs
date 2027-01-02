@@ -11,6 +11,8 @@
 //!
 //! Hot paths seal_into/open_into/open_in_place are allocation-free. seal/open allocate one buffer
 //! for convenience.
+//! Raw AES-256-GCM helpers (seal_raw_into/open_raw_into/RawAes256Gcm) are also allocation-free and
+//! use layout ciphertext || 16-byte tag with caller-provided AAD and output buffers.
 
 #![forbid(unsafe_code)]
 
@@ -26,6 +28,7 @@ pub const TAG_SIZE: usize = 16;
 pub const KEY_SIZE: usize = 32;
 pub const MIN_SECRET_LEN: usize = 16;
 pub const MIN_DATAGRAM_LEN: usize = HEADER_SIZE + TAG_SIZE;
+pub const NONCE_SIZE: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CryptoError {
@@ -351,5 +354,127 @@ impl fmt::Debug for MediaProtector {
         f.debug_struct("MediaProtector")
             .field("highest_sequence", &self.highest_sequence())
             .finish_non_exhaustive()
+    }
+}
+
+// ============================== Raw AES-256-GCM ==============================
+
+/// Raw AES-256-GCM seal into a caller-provided buffer (allocation-free hot path).
+///
+/// - `key`: 32-byte AES-256 key; `nonce`: 12-byte GCM nonce (never reuse with the same key).
+/// - `aad`: additional authenticated data (may be empty).
+/// - Output layout: `out[..plaintext.len()]` = ciphertext, then 16-byte tag at
+///   `out[plaintext.len()..plaintext.len() + TAG_SIZE]` (`ciphertext || tag`).
+/// - Returns the number of bytes written (`plaintext.len() + TAG_SIZE`).
+/// - The caller owns `out`; no heap allocation occurs. `out` beyond the returned length is untouched.
+pub fn seal_raw_into(
+    key: &[u8; KEY_SIZE],
+    nonce: &[u8; NONCE_SIZE],
+    aad: &[u8],
+    plaintext: &[u8],
+    out: &mut [u8],
+) -> Result<usize, CryptoError> {
+    RawAes256Gcm::new(key)?.seal_into(nonce, aad, plaintext, out)
+}
+
+/// Raw AES-256-GCM open into a caller-provided buffer (allocation-free hot path).
+///
+/// - `ciphertext_and_tag`: ciphertext followed by its 16-byte tag.
+/// - Returns the plaintext length (`ciphertext_and_tag.len() - TAG_SIZE`).
+/// - On authentication failure returns [`CryptoError::AuthenticationFailed`] and zeroes the
+///   would-be plaintext prefix of `out`. Short input returns [`CryptoError::DatagramTooShort`].
+pub fn open_raw_into(
+    key: &[u8; KEY_SIZE],
+    nonce: &[u8; NONCE_SIZE],
+    aad: &[u8],
+    ciphertext_and_tag: &[u8],
+    out: &mut [u8],
+) -> Result<usize, CryptoError> {
+    RawAes256Gcm::new(key)?.open_into(nonce, aad, ciphertext_and_tag, out)
+}
+
+/// Reusable raw AES-256-GCM cipher (no framing, no replay window, no allocation).
+/// Construct once with [`RawAes256Gcm::new`] and reuse for many buffers.
+pub struct RawAes256Gcm {
+    cipher: Aes256Gcm,
+}
+
+impl RawAes256Gcm {
+    pub fn new(key: &[u8; KEY_SIZE]) -> Result<Self, CryptoError> {
+        let cipher =
+            Aes256Gcm::new_from_slice(key).map_err(|_| CryptoError::KeyDerivationFailed)?;
+        Ok(Self { cipher })
+    }
+
+    /// See [`seal_raw_into`] for the output layout and return value.
+    pub fn seal_into(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        aad: &[u8],
+        plaintext: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        let payload_len = plaintext.len();
+        let required = payload_len
+            .checked_add(TAG_SIZE)
+            .ok_or(CryptoError::PayloadTooLarge(payload_len))?;
+        if out.len() < required {
+            return Err(CryptoError::DestinationTooSmall {
+                required,
+                actual: out.len(),
+            });
+        }
+        out[..payload_len].copy_from_slice(plaintext);
+        let tag = self
+            .cipher
+            .encrypt_in_place_detached(Nonce::from_slice(nonce), aad, &mut out[..payload_len])
+            .map_err(|_| CryptoError::AuthenticationFailed)?;
+        out[payload_len..required].copy_from_slice(tag.as_slice());
+        Ok(required)
+    }
+
+    /// See [`open_raw_into`] for the input layout and return value.
+    pub fn open_into(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        aad: &[u8],
+        ciphertext_and_tag: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        let total = ciphertext_and_tag.len();
+        if total < TAG_SIZE {
+            return Err(CryptoError::DatagramTooShort {
+                len: total,
+                minimum: TAG_SIZE,
+            });
+        }
+        let plaintext_len = total - TAG_SIZE;
+        if out.len() < plaintext_len {
+            return Err(CryptoError::DestinationTooSmall {
+                required: plaintext_len,
+                actual: out.len(),
+            });
+        }
+        let (ciphertext, tag_bytes) = ciphertext_and_tag.split_at(plaintext_len);
+        out[..plaintext_len].copy_from_slice(ciphertext);
+        let result = self.cipher.decrypt_in_place_detached(
+            Nonce::from_slice(nonce),
+            aad,
+            &mut out[..plaintext_len],
+            Tag::from_slice(tag_bytes),
+        );
+        match result {
+            Ok(()) => Ok(plaintext_len),
+            Err(_) => {
+                out[..plaintext_len].fill(0);
+                Err(CryptoError::AuthenticationFailed)
+            }
+        }
+    }
+}
+
+impl fmt::Debug for RawAes256Gcm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawAes256Gcm").finish_non_exhaustive()
     }
 }

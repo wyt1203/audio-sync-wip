@@ -259,7 +259,7 @@ class MainActivity : Activity() {
         val snap = st.snapshot
         statusText.text = when {
             snap != null -> {
-                val sb = StringBuilder(formatSnapshot(snap))
+                val sb = StringBuilder(formatSnapshot(snap, st.backend))
                 if (!st.running) sb.append("\n--- 已停止 ---")
                 if (st.message.isNotEmpty() && st.message != "已停止") sb.append('\n').append(st.message)
                 sb.toString()
@@ -282,10 +282,14 @@ class MainActivity : Activity() {
             "协议: 20B header / AES-256-GCM / Opus 48k stereo 16bit\n" +
             "默认: port 29162, sessionId 0x4153594E, passphrase audiosync-demo-passphrase\n" +
             "Host 留空或 0.0.0.0 表示接受任意来源；也可用 Discover 发现 _audiosync._tcp 主机。" +
+            "Rust JNI（libaudiosync_core.so）可用时优先使用原生接收核心，否则回退纯 Kotlin 接收。" +
             "服务使用 mediaPlayback 前台服务类型；Android 13+ 通知权限用于显示持续通知。"
 
-    private fun formatSnapshot(s: AudioReceiver.Snapshot): String {
+    private fun formatSnapshot(s: AudioReceiver.Snapshot, backend: String = ""): String {
         val sb = StringBuilder()
+        if (backend.isNotEmpty()) {
+            sb.append("后端: ").append(if (backend == "rust") "Rust JNI (libaudiosync_core)" else "Kotlin (fallback)").append('\n')
+        }
         sb.append("状态: ").append(s.state).append('\n')
         sb.append("解码器: ").append(s.decoderStatus).append('\n')
         sb.append("收包: ").append(s.datagrams)

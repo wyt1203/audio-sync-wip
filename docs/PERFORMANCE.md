@@ -183,3 +183,25 @@
 - LAN 模式：`host serve --lan` 实测绑定 `0.0.0.0:<port>` 并通告真实局域网 IPv4（192.168.0.108，来自 if-addrs 枚举并过滤 WARP/虚拟网卡；UDP 路由探测会误选 WARP 172.16.0.2）；listener 经该 LAN IP 连接成功：100 帧认证/0 失败，`udpTarget=192.168.0.108:<port>`，输出 1.2 s WAV。启发式选网卡可能选错，需 `--advertise-host` 覆盖；跨机器还需防火墙放行 TCP 控制端口与 UDP 音频端口。
 - Android：19 个 JVM 单测；JVM 控制客户端（JDK SunJSSE，非 Android 设备）对 Rust `host serve` 完成 TLS 1.3 握手、RequestConnection→approved→CreateSession，并用返回 secret 解密 5/5 个 Opus UDP 包。真机 TLS1.3/PKCS12 KeyManager、前台服务、通知与播放未验证。
 - 性能门槛（开屏/启动/端到端延迟/RSS/CPU/大 buffer AES）仍无硬件测量数据；以上均为功能验证，不作为性能结论。
+
+## 10. 本机实测快照（0.8.0-wip，Windows 10 开发机）
+
+> 测试机：Intel Core i7-8700 @ 3.20 GHz（6 核 12 线程；AES-NI/PCLMULQDQ 可用，无 VAES）、16 GiB RAM、Windows 10 Pro for Workstations 19045.6466 x64、rustc 1.101.0 x86_64-pc-windows-msvc、release profile（opt-level=3, lto=thin, codegen-units=1）。以下为开发机单机实测，**不是**验收环境（非目标中端机、非安静隔离环境），数值随负载波动。
+
+### 10.1 WASAPI 硬件路径（首次验证）
+- **loopback 真实音频采集**：默认输出设备播放 2 s 440 Hz 立体声 16-bit 音调（幅度 12000，`System.Media.SoundPlayer`）同时 `audiosync-rs host --loopback --seconds 4 --to 127.0.0.1:29271`；listener WAV 结果：host `sent_frames=85 sent_datagrams=85 failed_sends=0`；listener `authenticated=85 auth_failed=0 decoded_frames=85 emitted=95 plc_frames=10 output_frames=45600`（0.95 s WAV），WAV 峰值 **3746**、抽样 RMS **≈2407** → 证明 WASAPI 环回抓到了真实非静音系统音频（此前在无声环境为 0 帧）。注意：4 s 窗口内只收到 85 帧，环回在静音期间似乎不送包，静音/时长行为仍需专项验证。
+- **device 播放路径**：`listen --device` 接收 2 s WAV 会话：`datagrams=200 authenticated=200 auth_failed=0 decoded_frames=200 emitted=210 plc_frames=10 output_frames=100800`，退出码 0 → WASAPI 播放初始化并消费完所有帧无报错；**未用耳朵确认实际出声**。
+
+### 10.2 大 buffer AES-256-GCM 与 160 B 热路径（单线程，计数 GlobalAlloc）
+- 64 KiB（65536 B 明文，AAD 空）：安静窗口 seal **1,157–1,196 MB/s**（54.8–56.6 µs/op），open **1,042–1,220 MB/s**（53.7–54.9 µs/op），**0 allocs/op** → 达到 ≥1 GB/s 门槛（十进制 1 GB/s）。
+- 160 B 小包（同次）：`seal_into` 238.0 ns/op（672.3 MB/s），`open_into` 354.2 ns/op（451.7 MB/s），`jitter_offer` 26.9 ns/op，`jitter_pop` 5.6 ns/op，全部 0 allocs/op。
+- 负载敏感性（如实）：系统约 44% 负载时连续 5 次 64 KiB：seal 815–1083 MB/s（中位 1000），open 751–1115 MB/s（中位 950）；整机 100% 并发负载时 10 次：seal 219–749 MB/s（中位 383），open 216–823 MB/s（中位 408）→ **满载下不能稳定保持 ≥1 GB/s**；瓶颈是共享开发机 CPU 竞争/降频（AES-NI 已启用，无 VAES）。
+
+### 10.3 启动与内存
+- CLI（Python `perf_counter`，热运行）：`audiosync-rs --help` spawn→exit n=30，中位 **8.69 ms**，p95 **11.7 ms**（lead 独立复测 n=15 中位 8.7 ms）；`discover --timeout 1` 中位 **13.81 ms**，p95 17.3 ms。
+- 控制核心就绪：`host serve --wav --control-port 0` 从进程启动到输出 `listening` 事件（含身份加载/生成、TLS 配置、TCP 绑定、QR 生成）n=10：中位 **13.0 ms**（10.0–20.1 ms）→ 低于 ≤30 ms 核心就绪预算；但此时尚未打开 Opus/音频设备，不是完整音频引擎就绪口径。
+- Rust host 内存（PowerShell `Get-Process` 快照）：空闲 `host serve` WorkingSet **7.49 MiB**、Private **1.46 MiB**、PeakWS≈7.50 MiB；串流 `host --wav`（1 s 输入，3 次）峰值 WorkingSet **≈7.4 MiB**、Private **1.76–1.79 MiB** → 满足空闲 ≤20 MB / 串流 ≤40 MB 预算。
+- **桌面 GUI（未达标）**：`audiosync-gui` 进程启动到主窗口可见（Win32 `IsWindowVisible` + 窗口 >200×100，标题 "AudioSync"，1193×756；**不是首帧呈现**）n=8：中位 **352 ms**（204–800 ms）；WorkingSet **55–73 MB**、Private **99–121 MB** → 明显超过空闲 ≤20 MB 预算，窗口可见时间也高于 150 ms 冷启动/60 ms 热启动预算；GUI 需要优化（egui/glow 依赖与初始化开销）或改用更轻的原生 UI；真正首帧呈现仍需 PresentMon/ETW 测量。
+
+### 10.4 仍未测量的门槛
+- 端到端音频延迟（采集回调→接收渲染/模拟输出）无硬件时间戳或电气环回数据；Wi-Fi/LAN 延迟分布、Start→首帧、Android 冷/热启动与真机 CPU/RSS 均未测；Android JNI 路径未在真机验证。

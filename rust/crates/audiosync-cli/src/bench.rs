@@ -3,7 +3,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use audiosync_crypto::MediaProtector;
+use audiosync_crypto::{MediaProtector, RawAes256Gcm, TAG_SIZE};
 use audiosync_jitter::{JitterBuffer, JitterBufferOptions};
 use audiosync_proto::{CodecId, FrameDuration, MediaFlags, MediaHeader, PacketType};
 
@@ -12,6 +12,8 @@ use crate::demo::SESSION_BASE;
 
 pub const DEFAULT_BENCH_ITERS: usize = 20_000;
 pub const DEFAULT_BENCH_PAYLOAD: usize = 160;
+pub const DEFAULT_BENCH_LARGE_ITERS: usize = 2_000;
+pub const RAW_AES_GCM_LARGE_PAYLOAD: usize = 65_536;
 const BENCH_SECRET: [u8; 32] = [0x5Au8; 32];
 const JITTER_CAPACITY: usize = 256;
 const JITTER_PREFILL: usize = 3;
@@ -21,6 +23,7 @@ const JITTER_OFFER_BATCH: usize = JITTER_CAPACITY - JITTER_PREFILL;
 pub struct BenchConfig {
     pub iters: usize,
     pub payload_bytes: usize,
+    pub large_iters: usize,
 }
 
 impl Default for BenchConfig {
@@ -28,6 +31,7 @@ impl Default for BenchConfig {
         Self {
             iters: DEFAULT_BENCH_ITERS,
             payload_bytes: DEFAULT_BENCH_PAYLOAD,
+            large_iters: DEFAULT_BENCH_LARGE_ITERS,
         }
     }
 }
@@ -42,6 +46,9 @@ impl BenchConfig {
                 "payload must be 1..={} bytes",
                 MediaHeader::MAX_PAYLOAD_LENGTH
             ));
+        }
+        if self.large_iters == 0 || self.large_iters > 200_000 {
+            return Err("large_iters must be 1..=200000".to_string());
         }
         Ok(())
     }
@@ -294,6 +301,72 @@ pub fn run_bench(config: BenchConfig) -> Result<BenchReport, String> {
             name: "jitter_pop",
             iters: actual_pops as u64,
             bytes: actual_pops as u64 * payload_len as u64,
+            elapsed,
+            allocations,
+        });
+    }
+
+    // --- raw AES-256-GCM, 64 KiB payload, caller-provided buffers (zero allocation) ---
+    {
+        const AAD: &[u8] = &[];
+        const RAW_KEY: [u8; 32] = [0x5Au8; 32];
+        const RAW_NONCE: [u8; 12] = [0x24u8; 12];
+        let large_iters = config.large_iters;
+        let plaintext: Vec<u8> = (0..RAW_AES_GCM_LARGE_PAYLOAD)
+            .map(|i| (i.wrapping_mul(31).wrapping_add(17)) as u8)
+            .collect();
+        let cipher = RawAes256Gcm::new(&RAW_KEY).map_err(|err| err.to_string())?;
+        let mut sealed = vec![0u8; RAW_AES_GCM_LARGE_PAYLOAD + TAG_SIZE];
+        for _ in 0..8 {
+            cipher
+                .seal_into(&RAW_NONCE, AAD, &plaintext, &mut sealed)
+                .map_err(|err| err.to_string())?;
+        }
+        alloc_counter::reset_allocations();
+        let start = Instant::now();
+        for _ in 0..large_iters {
+            let written = cipher
+                .seal_into(&RAW_NONCE, AAD, &plaintext, &mut sealed)
+                .map_err(|err| err.to_string())?;
+            black_box(written);
+        }
+        let elapsed = start.elapsed();
+        let allocations = alloc_counter::allocations();
+        black_box(&sealed);
+        lines.push(BenchLine {
+            name: "aes_gcm_64k_seal_into",
+            iters: large_iters as u64,
+            bytes: large_iters as u64 * RAW_AES_GCM_LARGE_PAYLOAD as u64,
+            elapsed,
+            allocations,
+        });
+
+        let sealed_len = cipher
+            .seal_into(&RAW_NONCE, AAD, &plaintext, &mut sealed)
+            .map_err(|err| err.to_string())?;
+        let mut opened = vec![0u8; RAW_AES_GCM_LARGE_PAYLOAD];
+        for _ in 0..8 {
+            let opened_len = cipher
+                .open_into(&RAW_NONCE, AAD, &sealed[..sealed_len], &mut opened)
+                .map_err(|err| err.to_string())?;
+            black_box(opened_len);
+        }
+        assert_eq!(opened, plaintext, "raw AES-256-GCM open self-check failed");
+        alloc_counter::reset_allocations();
+        let start = Instant::now();
+        for _ in 0..large_iters {
+            let opened_len = cipher
+                .open_into(&RAW_NONCE, AAD, &sealed[..sealed_len], &mut opened)
+                .map_err(|err| err.to_string())?;
+            black_box(opened_len);
+        }
+        let elapsed = start.elapsed();
+        let allocations = alloc_counter::allocations();
+        black_box(&opened);
+        lines.push(BenchLine {
+            name: "aes_gcm_64k_open_into",
+            iters: large_iters as u64,
+            bytes: large_iters as u64 * RAW_AES_GCM_LARGE_PAYLOAD as u64,
             elapsed,
             allocations,
         });

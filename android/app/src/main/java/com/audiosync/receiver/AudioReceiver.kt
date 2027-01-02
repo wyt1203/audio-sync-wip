@@ -94,7 +94,7 @@ class AudioReceiver(
     private val port: Int,
     private val sessionId: Long,
     secret: ByteArray
-) {
+) : ReceiverBackend {
     /** Legacy passphrase-derived secret constructor (SHA-256(passphrase)); kept for manual start. */
     constructor(hostText: String, port: Int, sessionId: Long, passphrase: String) : this(
         hostText,
@@ -163,7 +163,7 @@ class AudioReceiver(
     private var playoutThread: Thread? = null
 
     @Synchronized
-    fun start() {
+    override fun start() {
         if (started) return
         started = true
         running = true
@@ -175,7 +175,7 @@ class AudioReceiver(
     }
 
     @Synchronized
-    fun stop() {
+    override fun stop() {
         if (!started) return
         running = false
         try {
@@ -194,7 +194,7 @@ class AudioReceiver(
         state = "stopped"
     }
 
-    fun snapshot(): Snapshot {
+    override fun snapshot(): Snapshot {
         val j = jitter.stats()
         return Snapshot(
             state = state,

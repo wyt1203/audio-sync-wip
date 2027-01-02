@@ -426,8 +426,16 @@ fn run_bench_command(args: &[String]) -> Result<(), String> {
                 config.payload_bytes =
                     parse_usize(next_value(args, &mut index, "--payload")?, "--payload")?;
             }
+            "--large-iters" => {
+                config.large_iters = parse_usize(
+                    next_value(args, &mut index, "--large-iters")?,
+                    "--large-iters",
+                )?;
+            }
             "-h" | "--help" => {
-                println!("Usage: audiosync-rs bench [--iters N] [--payload BYTES]");
+                println!(
+                    "Usage: audiosync-rs bench [--iters N] [--payload BYTES] [--large-iters N]"
+                );
                 return Ok(());
             }
             other => return Err(format!("unknown bench option '{other}'")),
@@ -446,7 +454,7 @@ fn run_bench_command(args: &[String]) -> Result<(), String> {
     );
     for line in &report.lines {
         println!(
-            "bench: {:<14} iters={} ns/op={:.1} MB/s={:.1} allocs/op={:.2} allocs={}",
+            "bench: {:<22} iters={} ns/op={:.1} MB/s={:.1} allocs/op={:.2} allocs={}",
             line.name,
             line.iters,
             line.ns_per_op(),
@@ -466,8 +474,8 @@ fn print_usage() {
         "  audiosync-rs demo  [--listeners N] [--frames N] [--loss PERCENT] [--payload BYTES]"
     );
     println!("      Real UDP loopback + AES-256-GCM + synthetic clock; default 3 listeners, 120 frames, 3% loss, 160-byte payload.");
-    println!("  audiosync-rs bench [--iters N] [--payload BYTES]");
-    println!("      seal_into/seal_vec, open_into/open_vec and jitter offer/pop ns/op, MB/s and allocations (run with --release).");
+    println!("  audiosync-rs bench [--iters N] [--payload BYTES] [--large-iters N]");
+    println!("      seal_into/seal_vec, open_into/open_vec, jitter offer/pop and raw AES-256-GCM 64 KiB seal_into/open_into (default --large-iters 2000) ns/op, MB/s and allocations (run with --release).");
     println!("  audiosync-rs host (--wav <in.wav> | --loopback) --to <host:port>[,<host:port>...] [--passphrase <p>] [--bitrate <bps>] [--seconds <s>]");
     println!("      Opus 10 ms 48 kHz stereo -> MediaFanOut/AES-GCM -> UDP; --to may be repeated; --loopback requires Windows WASAPI.");
     println!("  audiosync-rs listen --port <p> (--out-wav <out.wav> | --device) [--passphrase <p>] [--seconds <s>]");

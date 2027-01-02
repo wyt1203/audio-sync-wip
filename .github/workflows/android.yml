@@ -48,7 +48,7 @@ jobs:
         run: gradle -p android assembleDebug --no-daemon --stacktrace
 
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: audiosync-receiver-debug
           path: android/app/build/outputs/apk/debug/*.apk

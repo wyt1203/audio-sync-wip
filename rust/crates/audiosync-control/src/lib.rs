@@ -8,6 +8,7 @@
 
 pub mod approval;
 pub mod control;
+pub mod discovery;
 pub mod error;
 pub mod frame;
 pub mod identity;
@@ -19,6 +20,7 @@ pub use approval::{
     ApprovalOutcome, ApprovalRequest, ApprovalStatus, ConnectionFeatures, HostApprovalGate,
 };
 pub use control::{ControlClient, ControlServer, ControlServerOptions, SessionGrant};
+pub use discovery::{browse, DiscoveredHost, MdnsAdvertiser, SERVICE_TYPE as MDNS_SERVICE_TYPE};
 pub use error::ControlError;
 pub use frame::{read_frame, write_frame, ControlMessage, ControlMessageType, MAX_FRAME_BYTES};
 pub use identity::{

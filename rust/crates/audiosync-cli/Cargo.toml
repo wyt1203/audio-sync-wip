@@ -19,4 +19,8 @@ audiosync-crypto = { path = "../audiosync-crypto" }
 audiosync-jitter = { path = "../audiosync-jitter" }
 audiosync-media = { path = "../audiosync-media" }
 audiosync-audio = { path = "../audiosync-audio" }
+audiosync-control = { path = "../audiosync-control" }
 sha2 = { workspace = true }
+base64 = "0.22"
+rand = "0.8"
+serde_json = "1"

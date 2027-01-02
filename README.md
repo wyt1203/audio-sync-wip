@@ -3,7 +3,7 @@
 [![ci](https://github.com/wyt1203/audio-sync-wip/actions/workflows/ci.yml/badge.svg)](https://github.com/wyt1203/audio-sync-wip/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status: WIP / 0.5.0-wip (prerelease).** Working foundation: protocol, crypto, jitter buffer, approval/pairing, real Opus+UDP audio (WAV-verified; WASAPI loopback/playback implemented, hardware not yet verified), TLS 1.3 control-plane foundation, **multi-receiver fan-out (encode once → unlimited receivers)**, **UDP + mDNS discovery**, **trusted-device store**, an **Android receiver prototype** (foreground service, notification controls, NSD discovery) built in CI, and a **Rust native core**: zero-alloc crypto/jitter/fan-out, **real libopus audio pipeline** (host/listen/audio-selftest), and a **Rust control plane** (ECDSA identity, rustls mutual TLS 1.3 with SPKI pinning, QR pairing, approval gate, trusted store). Next: native desktop UI, Rust CLI control integration (`host serve` / `listener connect`), hardware/startup/latency measurements. Pre-release binaries: [v0.5.0-wip](https://github.com/wyt1203/audio-sync-wip/releases/tag/v0.5.0-wip). Star/watch to follow along.
+> **Status: WIP / 0.6.0-wip (prerelease).** Working foundation: protocol, crypto, jitter buffer, approval/pairing, real Opus+UDP audio (WAV-verified; WASAPI loopback/playback implemented, hardware not yet verified), TLS 1.3 control-plane foundation, multi-receiver fan-out, UDP + mDNS discovery, trusted-device store, Android receiver prototype (foreground service, notification controls, NSD discovery) built in CI, and a Rust native core with **control-plane↔audio glue**: `audiosync-rs host serve` / `listener connect` (QR/TLS pairing → local approval → session → real Opus/UDP audio), libopus audio pipeline, Rust control plane (ECDSA identity, rustls mutual TLS 1.3 + SPKI pinning, QR pairing, approval gate, trusted store, mDNS module), and a **native egui desktop GUI** (Host/Connect pages, pairing QR, approve/deny). Next: hardware/startup/latency measurements, Android JNI to the Rust core, trusted-device reconnect, Linux/macOS audio. Pre-release binaries: [v0.6.0-wip](https://github.com/wyt1203/audio-sync-wip/releases/tag/v0.6.0-wip). Star/watch to follow along.
 
 **Hear your computer anywhere. Own the pipe.** AudioSync is an open, ultra-low-latency, end-to-end encrypted audio link between your devices — PC → phone, phone → PC, PC → PC, one listener or ten.
 
@@ -43,7 +43,7 @@ Host (Windows/macOS/Linux)                       Receiver (Windows/Android; iOS/
 - **Transport abstraction**: `MediaTransport` so a WebRTC implementation (ICE/STUN/TURN, DTLS-SRTP, NetEq, GCC) can be plugged in later without changing the product.
 - Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/PROTOCOL.md](docs/PROTOCOL.md) · [ROADMAP.md](ROADMAP.md).
 
-## What works today (0.4.0-wip)
+## What works today (0.6.0-wip)
 
 - `AudioSync.Core` (.NET 9, no external runtime deps):
   - 20-byte big-endian media header codec (version/type/flags/codec/frame duration/payload length/session/pipeline/stream/sequence/timestamp),
@@ -59,10 +59,10 @@ Host (Windows/macOS/Linux)                       Receiver (Windows/Android; iOS/
 - **Android receiver prototype** (`android/`): single-Activity Kotlin app (XML UI) — UDP receive → 20-byte header → HKDF/AES-256-GCM/replay window → jitter buffer → `MediaCodec` `audio/opus` → `AudioTrack` 48 kHz stereo. Defaults align with Host (`29162`, sessionId `0x4153594E`, passphrase `audiosync-demo-passphrase`). Now hosted in a **foreground service** (`ReceiverService`, `mediaPlayback` type, notification with live stats + Stop action, `PARTIAL_WAKE_LOCK`) with **NsdManager discovery of `_audiosync._tcp`** (tap a host to fill host/port). Built by `.github/workflows/android.yml` into a debug APK artifact. Limitations: MediaCodec has no explicit Opus PLC (silence fill), no control channel yet, **not yet run on a device**.
 - **`AudioSync.Control`** (M1 foundation): `DeviceCredentials` (self-signed ECDSA P-256, 365-day validity, PEM export/load, deviceId = SHA-256(SPKI)), `DevicePin`, `TlsPeerValidator` (validity/ECDSA/self-signed chain + SPKI pin/allowlist), `TlsControl` (TLS 1.3 preferred, mandatory client cert, mutual pin verification; TLS 1.2 fallback on old Windows), `PairingQr`/`PairingOffer` (QR `audiosync://pair?...`, one-time token + 6-digit code + TTL), and `ControlClient`/`ControlServer` (4-byte length-prefixed JSON frames over TLS; RequestConnection, WatchApproval server-stream, CreateSession, local Approve/Deny wired to `HostApprovalGate`; gRPC/protobuf is a planned upgrade).
 - **`AudioSync.Host`** — real audio path (M0): `host` captures Windows WASAPI loopback (or reads a 48k/16-bit/stereo WAV), resamples to 48 kHz stereo, encodes Opus 10 ms frames (Concentus, 128 kbps default), seals with the core crypto and sends over UDP; `listener` receives/authenticates, jitter-buffers, decodes with Opus PLC and plays through NAudio or writes a WAV. Cross-platform build with OS guards; headless CI proves the WAV/UDP/Opus path, real loopback/device playback awaits a machine with speakers/mic.
-- Tests: **Rust 57 tests** across 7 crates (`cargo test --workspace --release`, fmt/clippy clean, zero-allocation assertions, real Opus/WAV/UDP audio selftest, TLS handshake/pin tests) + **.NET 63 xUnit cases** (35 core + 9 host + 19 control). 7 TLS integration cases are skipped in the local Windows 10 sandbox (Schannel `AcquireCredentialsHandle 0x8009030D`) and are force-run in CI on Linux and Windows via the control self-test runner. CI: `ci.yml` (Ubuntu/Windows) + `rust.yml` (Ubuntu/Windows) + manual `macos-manual.yml` + release workflow + Android debug APK workflow.
+- Tests: **Rust 82 tests** across 8 crates (+1 ignored live-mDNS test; `cargo test --workspace --release`, fmt/clippy clean, zero-allocation assertions, real Opus/WAV/UDP audio selftest, TLS handshake/pin tests, 6 real control-plane↔audio subprocess E2E tests, GUI event/backend tests) + **.NET 63 xUnit cases** (35 core + 9 host + 19 control). 7 TLS integration cases are skipped in the local Windows 10 sandbox (Schannel `AcquireCredentialsHandle 0x8009030D`) and are force-run in CI on Linux and Windows via the control self-test runner. CI: `ci.yml` (Ubuntu/Windows) + `rust.yml` (Ubuntu/Windows, incl. audio-selftest + GUI build/`--check`) + manual `macos-manual.yml` + release workflow + Android debug APK workflow.
 
 
-## Rust native core (0.4.0-wip) — the extreme-performance path
+## Rust native core (0.6.0-wip) — the extreme-performance path
 
 The C#/.NET prototype proved the protocol, security and product features. The performance-critical core now has a clean-room Rust implementation (`rust/`): **no GC, no heap allocations in steady-state hot paths, fixed-capacity buffers, caller-provided seal buffers, release profile with thin LTO + `panic=abort` + strip + codegen-units=1**.
 
@@ -72,9 +72,10 @@ The C#/.NET prototype proved the protocol, security and product features. The pe
 | `audiosync-crypto` | HKDF-SHA256 per-direction keys, AES-256-GCM (header as AAD, nonce=sessionId‖0‖seq, 16 B tag), `seal_into`/`open_into`/`open_in_place`, replay | 9 tests incl. GlobalAlloc zero-allocation assertion |
 | `audiosync-jitter` | fixed-capacity ring jitter buffer (256 frames, 1200 B inline slots), adaptive target + manual override, PLC markers, NACK hints, EWMA jitter estimate | 12 tests; offer/pop zero-allocation and payload borrowed zero-copy |
 | `audiosync-media` | `MediaFanOut`: encode once, seal per receiver (own secret/session/pipeline/stream/seq), send-callback failure isolation, thread-safe stats, `send_into` reuses caller buffer | 6 tests incl. 8×50 concurrency + zero-alloc steady-state |
-| `audiosync-cli` (`audiosync-rs`) | `demo`: real UDP loopback + AES-256-GCM + N receivers + synthetic clock; `bench`: seal/open (into vs Vec), jitter offer/pop, allocator counts; **`host`** (WAV or WASAPI loopback → libopus 10 ms → AES-GCM → UDP fan-out); **`listen`** (UDP → jitter → libopus/PLC → WAV or WASAPI playback); **`audio-selftest`** (1 s 440 Hz sine → Opus → AES-GCM → real UDP → decode → RMS/length/WAV check) | 7 tests |
+| `audiosync-cli` (`audiosync-rs`) | `host` / `listen`: WAV or WASAPI loopback → libopus 10 ms → AES-GCM → UDP fan-out / receive → jitter → Opus/PLC → WAV or playback; **`host serve` / `listener connect`**: QR/TLS pairing → pairing-token check → local approval → session → real Opus/UDP audio (stdout `event: <JSON>` lines); `audio-selftest`; `demo`; `bench` | 13 tests (incl. 6 control↔audio subprocess E2E) |
 | `audiosync-audio` | libopus via `audiopus` 0.3 (48 kHz stereo, 10 ms = 480 samples/ch, PLC on missing frames), strict 48 kHz/16-bit/stereo WAV reader/writer, Windows WASAPI loopback capture + playback (`wasapi` 0.29, `cfg(windows)`) | 6 tests + selftest |
-| `audiosync-control` | ECDSA P-256 self-signed device credentials (rcgen, 365 d), `deviceId = SHA-256(SPKI)`, **rustls 0.23 mutual TLS 1.3** with custom SPKI pin/allowlist verifier (server requires client cert), QR `audiosync://pair?...`, `PairingOffer` (6-digit code/token/TTL/lockout), `HostApprovalGate` (5 min, feature bits), `TrustedDeviceStore` (atomic JSON), length-prefixed JSON control frames + minimal TLS RequestConnection→Approve→WatchApproval→CreateSession | 11 tests (TLS handshake success, wrong pin rejected, missing client cert rejected) |
+| `audiosync-control` | ECDSA P-256 device credentials (rcgen), `deviceId = SHA-256(SPKI)`, **rustls 0.23 mutual TLS 1.3** with SPKI pin/allowlist verifier (mandatory client cert; `PeerPolicy::accept_any()` for first-time pairing only, still checks cert validity), QR `audiosync://pair?...`, `PairingOffer` (6-digit code/token/TTL/lockout, server-enforced one-time pairing token), `HostApprovalGate`, `TrustedDeviceStore`, control frames + TLS RequestConnection→WatchApproval→CreateSession, pending-approval query, session `peer_addr`/`udp_port`, **mDNS discovery module** (`MdnsAdvertiser`/`browse`, `_audiosync._tcp.local.`, TXT `id`/`name`/`udpPort`) | 16 tests (+1 ignored live-mDNS test) |
+| `audiosync-gui` | **Native desktop GUI** (egui/eframe 0.31.1, qrcode 0.14.1, no async runtime): Host page (loopback/WAV, control port, pairing code + QR, Approve/Deny, stats/logs) and Connect page (QR URI or host/port/token/host-id, WAV or `--device`); spawns `audiosync-rs` as a child process and parses `event: <JSON>`; `--backend`, `--check` | 14 tests; release binary ≈ 3.87 MiB |
 
 ```bash
 cd rust
@@ -86,9 +87,20 @@ cargo run --release -p audiosync-cli -- bench
 # real Opus audio over UDP: one host -> N listeners (WAV or --loopback/--device on Windows)
 cargo run --release -p audiosync-cli -- host --wav input.wav --passphrase audio-e2e-pass --to 127.0.0.1:29251,127.0.0.1:29252
 cargo run --release -p audiosync-cli -- listen --port 29251 --passphrase audio-e2e-pass --out-wav recv1.wav --seconds 2.4
+
+# control-plane driven (no shared passphrase): QR/TLS pairing -> local approval -> session -> Opus/UDP audio
+cargo run --release -p audiosync-cli -- host serve --wav input.wav --control-port 29161
+#   host prints an `event: {"type":"listening",...,"qr":"audiosync://pair?..."}` line and waits for approval.
+#   type `approve` (or use --auto-approve); in another terminal:
+cargo run --release -p audiosync-cli -- listener connect --qr "audiosync://pair?..." --out-wav recv.wav --seconds 3
+
+# native desktop GUI (Host / Connect pages); in release zips both binaries sit side by side
+cargo run --release -p audiosync-gui
 ```
 
 Rust audio selftest (local, 0.5.0-wip): `sent_frames=100 authenticated=100 auth_failed=0 decoded_frames=100 plc_frames=0 output_frames=48000 duration_s=1.000 rms=5804.6` → PASS. Real host→2 listeners with a 1 s WAV: 100 Opus frames each, both `authenticated=100`, output WAV 48 kHz/16-bit/stereo, RMS ≈ 5598 (input 5792). `--loopback` initialises on Windows but captured 0 frames in the silent headless machine; `--device` playback and real loopback audio still need hardware verification. CMake 4.x builds of `audiopus_sys` need `CMAKE_POLICY_VERSION_MINIMUM=3.5` (set in CI).
+
+Control-plane↔audio E2E (local, 0.6.0-wip): `host serve --auto-approve` + `listener connect` with a 1 s 48 kHz WAV → host `sentFrames=100 sentDatagrams=100 failedSends=0`; listener `authenticated=100 authFailed=0 decodedFrames=100 emitted=120 plcFrames=20`, output WAV 57,600 frames (1.2 s, 48 kHz/16-bit/stereo, RMS 5362 vs input 5792.4); both exit 0. The extra 20 PLC frames = 10 drain + 10 explicit end-of-stream tail (WIP limitation; no EOS packet yet). Native GUI release binary: 4,055,040 bytes (≈3.87 MiB), 14 tests; it spawns `audiosync-rs` as a child process and parses `event: <JSON>` lines. Desktop GUI first-frame/startup/latency are still unmeasured.
 
 **Local snapshot** (Windows 10 dev box, release build, counting global allocator, single run — a smoke signal, not an acceptance gate):
 
@@ -97,7 +109,7 @@ Rust audio selftest (local, 0.5.0-wip): `sent_frames=100 authenticated=100 auth_
 - `demo` 1 host → 3 listeners, 120 frames, 3% loss: 360 datagrams, 349 authenticated, 0 auth failures, 11 PLC frames, `result=OK`.
 - Hard gates (first-frame startup, end-to-end audio latency, RSS/CPU, binary size, large-buffer AES ≥ 1 GB/s) are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md). Startup/latency hardware measurements are **not done yet**; large-buffer AES-GCM throughput is not yet measured (the bench above is per 160 B datagram).
 
-CI: `.github/workflows/rust.yml` runs `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace --release`, `demo` and `bench` on Ubuntu and Windows.
+CI: `.github/workflows/rust.yml` runs `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace --release`, `audio-selftest`, `demo`, `bench`, builds the desktop GUI and runs `audiosync-gui --check` on Ubuntu and Windows. Releases also package `audiosync-desktop-win-x64.zip` / `audiosync-desktop-linux-x64.zip` (CLI + GUI).
 
 ## Quick start
 
@@ -140,6 +152,22 @@ dotnet run --project src/AudioSync.Host -c Release -- host --passphrase fanout-d
 
 Android debug APK is built by the `android` workflow (artifact `audiosync-receiver-debug`).
 
+### Rust desktop quick start (0.6.0-wip)
+
+```bash
+cd rust
+cargo run --release -p audiosync-cli -- audio-selftest
+# Host: pick WAV or --loopback; prints QR + 6-digit code + token, waits for approval
+cargo run --release -p audiosync-cli -- host serve --wav input.wav --control-port 29161
+# in the host terminal type: approve        (or add --auto-approve for unattended tests)
+# Listener: paste the printed QR URI (or pass --host/--control-port/--token/--host-id)
+cargo run --release -p audiosync-cli -- listener connect --qr "audiosync://pair?..." --out-wav received.wav --seconds 3
+# Native desktop GUI (spawns audiosync-rs; release zips contain both binaries)
+cargo run --release -p audiosync-gui
+```
+
+Release zips `audiosync-desktop-win-x64.zip` and `audiosync-desktop-linux-x64.zip` contain both `audiosync-rs` and `audiosync-gui`.
+
 ## Repository layout
 
 ```
@@ -150,7 +178,7 @@ src/AudioSync.Control/    device identity, TLS 1.3 SPKI-pinned channel, QR pairi
 src/AudioSync.Control.Tests/  control-plane tests
 tests/AudioSync.Core.Tests/   xUnit tests
 tests/AudioSync.Host.Tests/   xUnit tests + local reflection runner
-rust/                     Rust native core: proto, crypto, jitter, media fan-out, audio (libopus/WASAPI), control (TLS/identity/approval), CLI (`audiosync-rs`)
+rust/                     Rust native core: proto, crypto, jitter, media fan-out, audio (libopus/WASAPI), control (TLS/identity/approval/mDNS), CLI (`audiosync-rs`), desktop GUI (`audiosync-gui`)
 android/                  Android receiver prototype (Kotlin, Gradle, MediaCodec/AudioTrack)
 docs/                     architecture, protocol, performance budgets, premium parity, prior art, security
 scripts/                  startup/latency measurement scripts
@@ -160,6 +188,7 @@ scripts/                  startup/latency measurement scripts
 ## Roadmap (short)
 
 - **M0 (done in 0.1.0-wip except hardware verification)**: real Opus (Concentus) + WASAPI loopback capture + playback + two-process PC→PC demo (`AudioSync.Host`); hardware loopback/playback still to verify on a machine with audio devices.
+- **Rust path (0.6.0-wip)**: control↔audio CLI glue (`host serve` / `listener connect`), native egui desktop GUI (Host/Connect, QR + approval), mDNS discovery module, 82 Rust tests; hardware loopback/playback and startup/latency measurements still pending, Android JNI next.
 - **M1**: finish control plane (TLS 1.3 + framed JSON now → gRPC/protobuf later), host approval UI/CLI, wire discovery + trusted devices into CLI/UI, reconnect, **multi-receiver fan-out** (core + host CLI done; dynamic join with control sessions pending), adaptive + manual jitter buffer, diagnostics, Android receiver.
 - **M2**: Android receiver (Oboe) + Android mic sender, multi-stream (system + mic), macOS/Linux capture, packaging & installers.
 - **M3**: WebRTC media for WAN/browser, multi-peer sessions, virtual audio devices (later), iOS receiver.

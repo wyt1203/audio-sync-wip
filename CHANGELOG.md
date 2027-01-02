@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0-wip] — 2027-01-02
+
+- **Control-plane ↔ audio glue (CLI)**: `audiosync-rs host serve` (QR/TLS pairing → pairing-token check → local approval → session → Opus/UDP send) and `listener connect` (QR URI or host/port/token/host-id → TLS pin → request → approval watch → session → receive → WAV/playback); stdout machine events are `event: <JSON>` lines, human logs on stderr; `--identity-dir` persists identity.crt/identity.key; `--auto-approve` or stdin `approve [id]` / `deny [id]` / `quit`; 6 real subprocess tests (auto-approve E2E, stdin approve, deny, wrong pairing token, EOF with/without pending). Local E2E: 1 s WAV → 100 frames, 100 authenticated, 0 auth failures, output 57,600 frames (1.2 s, 20 PLC tail frames), RMS 5362 vs input 5792.4.
+- **Control crate extensions**: `ControlServer::set_pairing_offer` (one-time pairing token enforced, `invalid_pairing_token`), `pending_approvals()`, `SessionGrant.peer_addr`/`udp_port` (`udpPort=0` rejected), `PeerPolicy::accept_any()` for first-time pairing only (still validates cert parse/ECDSA/validity, mandatory client cert, rustls handshake signatures), mDNS `discovery` module (`MdnsAdvertiser`/`browse`, `_audiosync._tcp.local.`, TXT `id`/`name`/`udpPort`, mdns-sd 0.23.1); 16 tests (+1 ignored live-mDNS test).
+- **Native desktop GUI** (`audiosync-gui`, new crate): egui/eframe 0.31.1 + qrcode 0.14.1; Host page (loopback/WAV, control port, pairing code + QR, Approve/Deny, session/stats/logs) and Connect page (QR URI or host/port/token/host-id, WAV or `--device`); spawns `audiosync-rs` as a child process and parses `event: <JSON>`; `--backend`, `--check`; 14 tests; release binary 4,055,040 bytes (≈3.87 MiB).
+- **CI / release**: `rust.yml` builds the GUI and runs `audiosync-gui --check`; `release.yml` adds `gui-build` producing `audiosync-desktop-win-x64.zip` and `audiosync-desktop-linux-x64.zip` (CLI + GUI). Rust workspace: 82 tests across 8 crates (+1 ignored).
+- **Limitations**: WASAPI `--loopback`/`--device` still not hardware-verified; mDNS module not yet wired into CLI auto-discovery; Android unchanged (no control channel yet); startup/latency/RSS/CPU remain unmeasured targets; end-of-stream tail adds 20 PLC frames (drain + flush).
+
 ## [0.5.0-wip] — 2027-01-02
 
 - **Rust audio** (`audiosync-audio` + CLI `host`/`listen`/`audio-selftest`): real libopus via `audiopus` 0.3 (48 kHz stereo, 10 ms, PLC), strict WAV I/O, Windows WASAPI loopback capture + playback (`wasapi` 0.29), multi-target `host --to`, real UDP Opus end-to-end; selftest PASS, 6+7 tests. `--loopback` initialised but silent in the headless test box; `--device` not hardware-verified.

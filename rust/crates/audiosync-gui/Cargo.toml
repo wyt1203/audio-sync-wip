@@ -1,0 +1,17 @@
+[package]
+name = "audiosync-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AudioSync native desktop GUI (egui) driving the audiosync-rs CLI over a subprocess"
+
+[[bin]]
+name = "audiosync-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
+egui = "0.31"
+qrcode = { version = "0.14", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

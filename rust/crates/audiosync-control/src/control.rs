@@ -1,13 +1,14 @@
-use crate::approval::{ApprovalStatus, ConnectionFeatures, HostApprovalGate};
+use crate::approval::{ApprovalRequest, ApprovalStatus, ConnectionFeatures, HostApprovalGate};
 use crate::error::ControlError;
 use crate::frame::{read_frame, write_frame, ControlMessage, ControlMessageType};
 use crate::identity::DeviceCredentials;
+use crate::pairing::PairingOffer;
 use crate::tls::{accept, connect, peer_device_id, PeerPolicy};
 use base64::Engine;
 use rand::RngCore;
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
 use std::collections::HashMap;
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,6 +22,8 @@ pub struct SessionGrant {
     pub frame_ms: i32,
     pub pipelines: Vec<u16>,
     pub features: ConnectionFeatures,
+    pub peer_addr: Option<SocketAddr>,
+    pub udp_port: Option<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -45,6 +48,7 @@ pub struct ControlServer {
     gate: Mutex<HostApprovalGate>,
     approval_owner: Mutex<HashMap<String, String>>,
     approval_expiry: Mutex<HashMap<String, i64>>,
+    pairing_offer: Mutex<Option<PairingOffer>>,
     sessions: Mutex<HashMap<u32, SessionGrant>>,
 }
 
@@ -67,12 +71,30 @@ impl ControlServer {
             gate: Mutex::new(gate),
             approval_owner: Mutex::new(HashMap::new()),
             approval_expiry: Mutex::new(HashMap::new()),
+            pairing_offer: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn identity(&self) -> &DeviceCredentials {
         &self.identity
+    }
+
+    /// Enables (Some) or disables (None) mandatory one-time pairing-token redemption on RequestConnection.
+    pub fn set_pairing_offer(&self, offer: Option<PairingOffer>) {
+        let mut slot = match self.pairing_offer.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = offer;
+    }
+
+    /// Snapshot of currently pending approval requests.
+    pub fn pending_approvals(&self) -> Vec<ApprovalRequest> {
+        match self.gate.lock() {
+            Ok(gate) => gate.pending(),
+            Err(poisoned) => poisoned.into_inner().pending(),
+        }
     }
 
     /// Local host approval (thread-safe; call from UI/CLI while the server thread serves a connection).
@@ -113,6 +135,7 @@ impl ControlServer {
         mut stream: StreamOwned<ServerConnection, TcpStream>,
     ) -> Result<(), ControlError> {
         let peer_id = peer_device_id(&stream.conn)?;
+        let peer_addr = stream.sock.peer_addr().ok();
         loop {
             let message = match read_frame(&mut stream) {
                 Ok(Some(message)) => message,
@@ -120,7 +143,7 @@ impl ControlServer {
                 Err(ControlError::Io(_)) => return Ok(()),
                 Err(err) => return Err(err),
             };
-            let result = self.handle_message(&mut stream, &peer_id, message);
+            let result = self.handle_message(&mut stream, &peer_id, peer_addr, message);
             if let Err(err) = result {
                 if matches!(err, ControlError::Io(_)) {
                     return Ok(());
@@ -134,6 +157,7 @@ impl ControlServer {
         &self,
         stream: &mut StreamOwned<ServerConnection, TcpStream>,
         peer_id: &str,
+        peer_addr: Option<SocketAddr>,
         message: ControlMessage,
     ) -> Result<(), ControlError> {
         let request_id = message.request_id.clone();
@@ -177,6 +201,25 @@ impl ControlServer {
                     );
                 }
                 let now = unix_now();
+                {
+                    let mut slot = self.pairing_offer.lock().map_err(|_| {
+                        ControlError::Protocol("pairing offer lock poisoned".to_string())
+                    })?;
+                    if let Some(offer) = slot.as_mut() {
+                        let token = message.pairing_token.as_deref();
+                        let valid = token
+                            .map(|token| offer.try_redeem_token(token, now))
+                            .unwrap_or(false);
+                        if !valid {
+                            return send_error(
+                                stream,
+                                request_id,
+                                "invalid_pairing_token",
+                                "A valid, unused pairing token is required.",
+                            );
+                        }
+                    }
+                }
                 let request = {
                     let mut gate = self.gate.lock().map_err(|_| {
                         ControlError::Protocol("approval gate lock poisoned".to_string())
@@ -335,6 +378,17 @@ impl ControlServer {
                         "Pipelines must be 1..16 unique positive ids.",
                     );
                 }
+                let udp_port = match message.udp_port {
+                    Some(0) => {
+                        return send_error(
+                            stream,
+                            Some(request_id),
+                            "invalid_udp_port",
+                            "UdpPort must be non-zero.",
+                        )
+                    }
+                    other => other,
+                };
                 let mut secret = vec![0u8; 32];
                 rand::rngs::OsRng.fill_bytes(&mut secret);
                 let mut sessions = self
@@ -356,6 +410,8 @@ impl ControlServer {
                     frame_ms,
                     pipelines: pipelines.clone(),
                     features: outcome.features,
+                    peer_addr,
+                    udp_port,
                 };
                 sessions.insert(session_id, grant.clone());
                 drop(sessions);
@@ -369,6 +425,7 @@ impl ControlServer {
                 response.frame_ms = Some(grant.frame_ms);
                 response.pipelines = Some(grant.pipelines);
                 response.features = Some(grant.features);
+                response.udp_port = grant.udp_port;
                 response.status = Some("approved".to_string());
                 write_frame(stream, &response)
             }

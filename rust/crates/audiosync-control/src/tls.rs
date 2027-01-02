@@ -20,6 +20,7 @@ use std::time::Duration;
 pub struct PeerPolicy {
     pinned: Option<String>,
     allowlist: Option<Vec<String>>,
+    accept_any: bool,
 }
 
 impl PeerPolicy {
@@ -27,6 +28,7 @@ impl PeerPolicy {
         Ok(Self {
             pinned: Some(validate_device_id(device_id)?),
             allowlist: None,
+            accept_any: false,
         })
     }
 
@@ -47,7 +49,23 @@ impl PeerPolicy {
         Ok(Self {
             pinned: None,
             allowlist: Some(allowlist),
+            accept_any: false,
         })
+    }
+
+    /// Accepts any parseable, currently valid ECDSA certificate without an SPKI pin or allow-list match.
+    ///
+    /// Intended ONLY for first-time pairing / approval flows where the host does not yet know the
+    /// client's deviceId. rustls still verifies the TLS handshake signature, the certificate must be
+    /// ECDSA and within its validity window, and the security anchors are the one-time pairing token
+    /// plus local host approval. Do NOT use this policy for connections to already-known devices;
+    /// use `pin` or `allowlist` instead.
+    pub fn accept_any() -> Self {
+        Self {
+            pinned: None,
+            allowlist: None,
+            accept_any: true,
+        }
     }
 
     pub fn validate(
@@ -77,7 +95,7 @@ impl PeerPolicy {
                 )));
             }
         }
-        if self.pinned.is_none() && self.allowlist.is_none() {
+        if !self.accept_any && self.pinned.is_none() && self.allowlist.is_none() {
             return Err(ControlError::Rejected(
                 "no SPKI pin or allow-list configured".to_string(),
             ));

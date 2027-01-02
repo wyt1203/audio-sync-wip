@@ -51,3 +51,6 @@ jobs:
       - name: Bench (seal/open + jitter)
         run: cargo run --release -p audiosync-cli -- bench
         working-directory: rust
+      - name: Desktop GUI smoke check (--check)
+        run: cargo run --release -p audiosync-gui -- --check
+        working-directory: rust

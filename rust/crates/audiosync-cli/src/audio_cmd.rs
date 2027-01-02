@@ -116,9 +116,29 @@ pub fn run_audio_host(config: &AudioHostConfig) -> Result<AudioHostReport, Strin
                 .with_name(format!("receiver-{}", index + 1)),
         );
     }
-    let socket4 = UdpSocket::bind(("0.0.0.0", 0))
+    run_audio_host_with_targets(&config.input, targets, config.bitrate, config.seconds, 0)
+}
+
+/// Session-aware variant: sends with caller-supplied per-target secrets/session ids (e.g. control-plane SessionGrant).
+#[allow(clippy::too_many_arguments)]
+pub fn run_audio_host_with_targets(
+    input: &AudioHostInput,
+    targets: Vec<MediaFanOutTarget>,
+    bitrate: i32,
+    seconds: Option<f64>,
+    local_udp_port: u16,
+) -> Result<AudioHostReport, String> {
+    if targets.is_empty() {
+        return Err("host requires at least one receiver".to_string());
+    }
+    if let Some(seconds) = seconds {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return Err("--seconds must be a positive finite number".to_string());
+        }
+    }
+    let socket4 = UdpSocket::bind(("0.0.0.0", local_udp_port))
         .map_err(|err| format!("bind host IPv4 UDP socket: {err}"))?;
-    let has_ipv6 = config.targets.iter().any(SocketAddr::is_ipv6);
+    let has_ipv6 = targets.iter().any(|target| target.endpoint().is_ipv6());
     let socket6 = if has_ipv6 {
         Some(
             UdpSocket::bind(("::", 0))
@@ -144,7 +164,7 @@ pub fn run_audio_host(config: &AudioHostConfig) -> Result<AudioHostReport, Strin
     })
     .map_err(|err| err.to_string())?;
 
-    let encoder = OpusEncoder::with_bitrate(config.bitrate).map_err(|err| err.to_string())?;
+    let encoder = OpusEncoder::with_bitrate(bitrate).map_err(|err| err.to_string())?;
     let mut datagram_buf = vec![0u8; 20 + 1200 + 16];
     let mut sent_frames = 0u64;
     let mut sent_datagrams = 0u64;
@@ -153,7 +173,7 @@ pub fn run_audio_host(config: &AudioHostConfig) -> Result<AudioHostReport, Strin
     let start = Instant::now();
     let source_description;
 
-    match &config.input {
+    match input {
         AudioHostInput::Wav(path) => {
             source_description = format!("wav:{}", path.display());
             let samples = read_wav(path).map_err(|err| err.to_string())?;
@@ -164,7 +184,7 @@ pub fn run_audio_host(config: &AudioHostConfig) -> Result<AudioHostReport, Strin
                 ));
             }
             for chunk in samples.chunks(FRAME_INTERLEAVED_SAMPLES) {
-                if let Some(seconds) = config.seconds {
+                if let Some(seconds) = seconds {
                     if sent_frames as f64 * 0.010 >= seconds {
                         break;
                     }
@@ -187,12 +207,12 @@ pub fn run_audio_host(config: &AudioHostConfig) -> Result<AudioHostReport, Strin
             source_description = "wasapi-loopback".to_string();
             let mut capture = LoopbackCapture::new().map_err(|err| err.to_string())?;
             loop {
-                if let Some(seconds) = config.seconds {
+                if let Some(seconds) = seconds {
                     if start.elapsed().as_secs_f64() >= seconds {
                         break;
                     }
                 }
-                let frame = if let Some(seconds) = config.seconds {
+                let frame = if let Some(seconds) = seconds {
                     let remaining = (seconds - start.elapsed().as_secs_f64()).max(0.001);
                     match capture
                         .read_frame_timeout(Duration::from_secs_f64(remaining.min(0.05)))
@@ -270,7 +290,7 @@ pub struct AudioListenReport {
     pub buffered_frames: usize,
 }
 
-struct AudioReceiver {
+pub(crate) struct AudioReceiver {
     socket: UdpSocket,
     protector: MediaProtector,
     decoder: OpusDecoder,
@@ -291,12 +311,20 @@ impl AudioReceiver {
     fn bind(host: &str, port: u16, secret: &[u8; 32]) -> Result<Self, String> {
         let socket = UdpSocket::bind((host, port))
             .map_err(|err| format!("bind UDP {host}:{port}: {err}"))?;
-        socket
-            .set_nonblocking(true)
-            .map_err(|err| format!("set UDP nonblocking: {err}"))?;
         let protector =
             MediaProtector::create_from_session_secret(secret, SESSION_ID, "receiver", "host")
                 .map_err(|err| format!("receiver MediaProtector: {err}"))?;
+        Self::from_bound_socket(socket, protector)
+    }
+
+    /// Wraps a pre-bound UDP socket (used by listener connect, which must report its UDP port before session creation).
+    pub(crate) fn from_bound_socket(
+        socket: UdpSocket,
+        protector: MediaProtector,
+    ) -> Result<Self, String> {
+        socket
+            .set_nonblocking(true)
+            .map_err(|err| format!("set UDP nonblocking: {err}"))?;
         let decoder = OpusDecoder::new().map_err(|err| err.to_string())?;
         let jitter = JitterBuffer::new(Default::default());
         Ok(Self {
@@ -317,7 +345,7 @@ impl AudioReceiver {
         })
     }
 
-    fn local_port(&self) -> u16 {
+    pub(crate) fn local_port(&self) -> u16 {
         self.socket
             .local_addr()
             .map(|addr| addr.port())
@@ -326,7 +354,7 @@ impl AudioReceiver {
 
     /// Drains queued UDP datagrams, opens them, offers audio to the jitter buffer and emits due PCM frames.
     /// Returns the number of PCM frames written to `sink`.
-    fn poll_into(
+    pub(crate) fn poll_into(
         &mut self,
         now_ms: f64,
         sink: &mut dyn FnMut(&[i16]) -> Result<(), String>,
@@ -398,7 +426,7 @@ impl AudioReceiver {
         Ok(written)
     }
 
-    fn report(&self) -> AudioListenReport {
+    pub(crate) fn report(&self) -> AudioListenReport {
         let stats = self.jitter.stats();
         AudioListenReport {
             datagrams: self.datagrams,
@@ -414,6 +442,30 @@ impl AudioReceiver {
             jitter_ms: stats.jitter_ms,
             buffered_frames: stats.buffered_frames,
         }
+    }
+
+    pub(crate) fn audio_packet_count(&self) -> u64 {
+        self.audio_packets
+    }
+
+    /// Appends `frames` Opus PLC frames (silence if the decoder has no history yet) to the sink.
+    pub(crate) fn flush_plc(
+        &mut self,
+        frames: usize,
+        sink: &mut dyn FnMut(&[i16]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for _ in 0..frames {
+            let pcm = self
+                .decoder
+                .decode(None)
+                .unwrap_or_else(|_| vec![0i16; FRAME_INTERLEAVED_SAMPLES]);
+            self.plc_frames += 1;
+            self.emitted += 1;
+            self.consecutive_plc += 1;
+            sink(&pcm)?;
+            self.output_frames += FRAME_SAMPLES_PER_CHANNEL as u64;
+        }
+        Ok(())
     }
 }
 

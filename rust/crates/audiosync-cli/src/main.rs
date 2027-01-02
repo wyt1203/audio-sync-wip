@@ -10,6 +10,7 @@ use audiosync_cli::audio_cmd::{
 };
 use audiosync_cli::bench::{self, BenchConfig};
 use audiosync_cli::demo::{self, DemoConfig};
+use audiosync_cli::session_cli;
 
 struct CountingAlloc;
 
@@ -39,7 +40,7 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::from(2)
@@ -47,22 +48,35 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<u8, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(command) = args.first() else {
         print_usage();
-        return Ok(());
+        return Ok(0);
     };
     match command.as_str() {
         "-h" | "--help" | "help" => {
             print_usage();
-            Ok(())
+            Ok(0)
         }
-        "demo" => run_demo_command(&args[1..]),
-        "bench" => run_bench_command(&args[1..]),
-        "host" => run_audio_host_command(&args[1..]),
-        "listen" => run_audio_listen_command(&args[1..]),
-        "audio-selftest" => run_audio_selftest_command(&args[1..]),
+        "demo" => run_demo_command(&args[1..]).map(|_| 0),
+        "bench" => run_bench_command(&args[1..]).map(|_| 0),
+        "host" => {
+            if args.get(1).map(String::as_str) == Some("serve") {
+                session_cli::run_host_serve(&args[2..])
+            } else {
+                run_audio_host_command(&args[1..]).map(|_| 0)
+            }
+        }
+        "listen" => run_audio_listen_command(&args[1..]).map(|_| 0),
+        "listener" => {
+            if args.get(1).map(String::as_str) == Some("connect") {
+                session_cli::run_listener_connect(&args[2..])
+            } else {
+                Err("usage: audiosync-rs listener connect ... (try --help)".to_string())
+            }
+        }
+        "audio-selftest" => run_audio_selftest_command(&args[1..]).map(|_| 0),
         other => Err(format!("unknown command '{other}' (try --help)")),
     }
 }
@@ -456,6 +470,10 @@ fn print_usage() {
     println!("      Opus 10 ms 48 kHz stereo -> MediaFanOut/AES-GCM -> UDP; --to may be repeated; --loopback requires Windows WASAPI.");
     println!("  audiosync-rs listen --port <p> (--out-wav <out.wav> | --device) [--passphrase <p>] [--seconds <s>]");
     println!("      UDP -> MediaProtector/ReplayWindow -> JitterBuffer -> Opus decode/PLC -> WAV or Windows WASAPI; default passphrase: {DEFAULT_PASSPHRASE}.");
+    println!("  audiosync-rs host serve (--wav <in.wav> | --loopback) [--control-port 29161] [--udp-port 0] [--identity-dir <dir>] [--display-name <name>] [--pairing-ttl 180] [--auto-approve] [--seconds <s>]");
+    println!("      TLS control plane: QR pairing -> approval -> session grant -> Opus/UDP audio; stdout: 'event: <JSON>' lines. Stdin without --auto-approve: 'approve [id]' / 'deny [id]' / 'quit'.");
+    println!("  audiosync-rs listener connect (--qr <uri> | --host <ip> --control-port <p> --token <t> --host-id <id>) (--out-wav <f> | --device) [--udp-port 0] [--seconds 3.0] [--identity-dir <dir>] [--display-name <name>]");
+    println!("      TLS pair/approval/session -> Opus/UDP receive -> WAV/Windows WASAPI; stdout: 'event: <JSON>' lines.");
     println!("  audiosync-rs audio-selftest");
     println!("      1 s 440 Hz sine -> Opus -> AES-GCM -> real UDP loopback -> decode -> RMS/duration/WAV validation (exit 0 on PASS).");
     println!("  audiosync-rs --help");

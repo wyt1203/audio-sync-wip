@@ -1,12 +1,13 @@
 use audiosync_control::{
     read_frame, write_frame, ConnectionFeatures, ControlClient, ControlMessage, ControlMessageType,
-    ControlServer, ControlServerOptions, DeviceCredentials, PeerPolicy,
+    ControlServer, ControlServerOptions, DeviceCredentials, PairingOffer, PeerPolicy,
 };
 use base64::Engine;
 use std::io::Cursor;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn control_frame_roundtrip_camelcase_numeric_type_and_length_checks() {
@@ -215,6 +216,106 @@ fn create_session_requires_approval_and_can_receive_audio() {
     let feature_error = client.receive().unwrap().unwrap();
     assert_eq!(feature_error.message_type, ControlMessageType::Error);
     assert_eq!(feature_error.error.as_deref(), Some("feature_not_granted"));
+
+    drop(client);
+    let _ = handle.join().unwrap();
+}
+
+#[test]
+fn pairing_token_pending_approvals_and_udp_port() {
+    let server_creds = DeviceCredentials::generate("Host").unwrap();
+    let client_creds = DeviceCredentials::generate("Client").unwrap();
+    let server_id = server_creds.device_id().to_string();
+    let client_id = client_creds.device_id().to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Arc::new(
+        ControlServer::new(
+            server_creds,
+            PeerPolicy::pin(&client_id).unwrap(),
+            ControlServerOptions::default(),
+        )
+        .unwrap(),
+    );
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let offer = PairingOffer::create(&client_id, "127.0.0.1", 38470, Some(120), now).unwrap();
+    let token = offer.token().to_string();
+    server.set_pairing_offer(Some(offer));
+    let server_thread = Arc::clone(&server);
+    let handle = thread::spawn(move || {
+        server_thread
+            .accept_and_serve(&listener)
+            .map_err(|e| e.to_string())
+    });
+    let mut client =
+        ControlClient::connect(addr, &client_creds, PeerPolicy::pin(&server_id).unwrap()).unwrap();
+
+    let mut request = ControlMessage::new(ControlMessageType::RequestConnection);
+    request.request_id = Some("r1".to_string());
+    request.display_name = Some("Pixel".to_string());
+    request.requested_features = Some(ConnectionFeatures::DEFAULT);
+    client.send(&request).unwrap();
+    let missing = client.receive().unwrap().unwrap();
+    assert_eq!(missing.message_type, ControlMessageType::Error);
+    assert_eq!(missing.error.as_deref(), Some("invalid_pairing_token"));
+    assert!(server.pending_approvals().is_empty());
+
+    request.request_id = Some("r2".to_string());
+    request.pairing_token = Some("wrong-token".to_string());
+    client.send(&request).unwrap();
+    let wrong = client.receive().unwrap().unwrap();
+    assert_eq!(wrong.error.as_deref(), Some("invalid_pairing_token"));
+    assert!(server.pending_approvals().is_empty());
+
+    request.request_id = Some("r3".to_string());
+    request.pairing_token = Some(token.clone());
+    client.send(&request).unwrap();
+    let result = client.receive().unwrap().unwrap();
+    assert_eq!(
+        result.message_type,
+        ControlMessageType::RequestConnectionResult
+    );
+    let approval_id = result.approval_id.clone().unwrap();
+    let pending = server.pending_approvals();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, approval_id);
+    assert_eq!(pending[0].device_id, client_id);
+
+    request.request_id = Some("r4".to_string());
+    request.pairing_token = Some(token);
+    client.send(&request).unwrap();
+    let reused = client.receive().unwrap().unwrap();
+    assert_eq!(reused.error.as_deref(), Some("invalid_pairing_token"));
+
+    assert!(server.approve(&approval_id, None).unwrap());
+    let mut create = ControlMessage::new(ControlMessageType::CreateSession);
+    create.request_id = Some("c1".to_string());
+    create.approval_id = Some(approval_id.clone());
+    create.udp_port = Some(0);
+    client.send(&create).unwrap();
+    let bad_port = client.receive().unwrap().unwrap();
+    assert_eq!(bad_port.message_type, ControlMessageType::Error);
+    assert_eq!(bad_port.error.as_deref(), Some("invalid_udp_port"));
+
+    create.request_id = Some("c2".to_string());
+    create.udp_port = Some(41234);
+    client.send(&create).unwrap();
+    let session = client.receive().unwrap().unwrap();
+    assert_eq!(
+        session.message_type,
+        ControlMessageType::CreateSessionResult
+    );
+    assert_eq!(session.udp_port, Some(41234));
+    let grants = server.sessions();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].udp_port, Some(41234));
+    assert_eq!(
+        grants[0].peer_addr.unwrap().ip(),
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+    );
 
     drop(client);
     let _ = handle.join().unwrap();

@@ -169,3 +169,9 @@
 
 - 已验证（本地、release）：`audio-selftest` 1 s 440 Hz 立体声 sine → libopus 10 ms 帧 → AES-256-GCM → 真实 UDP loopback → 抖动缓冲 → 解码 → WAV 校验：`sent_frames=100 authenticated=100 auth_failed=0 decoded_frames=100 plc_frames=0 output_frames=48000 duration_s=1.000 rms=5804.6` → PASS；CLI `host`（WAV 输入）→ 2 个 `listen` 进程：每个 100 帧、`authenticated=100`、输出 WAV 48 kHz/16-bit/stereo、RMS≈5598（输入 5792）。
 - 未验证/限制：`--loopback` 在本无播放环境初始化成功但读到 0 帧；`--device` 出声未做硬件验证；端到端音频延迟（采集回调→接收渲染）尚无硬件时间戳数据；开屏/启动/RSS/CPU/大 buffer AES 仍待按 §1–§2 测量。Rust 音频路径使用 10 ms 帧、初始抖动缓冲 target=3 帧（30 ms），并包含编解码/重采样前的 WAV 严格格式要求（48 kHz/16-bit/stereo）。
+
+## 8. 控制面↔音频贯通与桌面 GUI（0.6.0-wip）
+
+- 已验证（本地 release，Windows 10 开发机）：`host serve --auto-approve` + `listener connect --qr ...` 真实 TLS 1.3 配对/审批/建会话 + Opus/UDP：1 s 48 kHz/16-bit/stereo WAV 输入 → host `sentFrames=100 sentDatagrams=100 failedSends=0`；listener `authenticated=100 authFailed=0 decodedFrames=100 emitted=120 plcFrames=20`，输出 WAV 57,600 帧/1.2 s，RMS 5362（输入 5792.4），两端 exit 0。尾帧 20 帧 PLC = 10 帧排空 + 10 帧显式 flush（WIP 限制）。
+- GUI：`audiosync-gui` release 4,055,040 B（≈3.87 MiB），启动 `audiosync-rs` 子进程，`--check` 在 CI 冒烟；14 个单测（事件解析/后端查找/参数构造/QR）。未做 GUI 首帧/启动时间测量。
+- 仍未验证：WASAPI `--loopback`/`--device` 硬件采集与播放；mDNS 真实局域网发现（live 测试 `#[ignore]`）；开屏/启动/端到端延迟/RSS/CPU/大 buffer AES-GCM 等门槛仍无硬件测量数据。
